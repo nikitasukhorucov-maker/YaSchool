@@ -853,7 +853,8 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/register-request":
             client_ip=self.client_address[0];now=time.monotonic();attempts=REGISTRATION_ATTEMPTS[client_ip]
             while attempts and now-attempts[0]>3600:attempts.popleft()
-            if len(attempts)>=5:self.sendj(429,{"error":"Слишком много заявок с этого подключения. Попробуйте позже."});return
+            if len(attempts)>=5:self.sendj(429,{"error":"Слишком много попыток регистрации с этого подключения. Попробуйте позже."});return
+            attempts.append(now)
             full_name=str(data.get("full_name","")).strip();username=str(data.get("username","")).strip();password=str(data.get("password",""));role=str(data.get("role",""));class_name=str(data.get("class_name","")).strip().upper()
             if not full_name or len(full_name)>100 or not re.fullmatch(r"[A-Za-z0-9_.-]{3,40}",username) or len(password)<10 or len(password)>128 or role not in ("student","parent","teacher"):
                 self.sendj(400,{"error":"Проверьте ФИО, логин, пароль (10–128 символов) и роль."});return
@@ -867,7 +868,6 @@ class Handler(BaseHTTPRequestHandler):
             with conn() as c:
                 if c.execute("SELECT 1 FROM users WHERE username=?",(username,)).fetchone():self.sendj(409,{"error":"Логин уже занят."});return
                 c.execute("INSERT INTO users(username,full_name,role,class_id,password_hash,active) VALUES(?,?,?,?,?,?)",(username,full_name,role,class_id,hash_pw(password),1 if role == "teacher" else 0));c.commit()
-            attempts.append(now)
             self.sendj(201,{"ok":True});return
         if path=="/api/login":
             client_ip=self.client_address[0]
