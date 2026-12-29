@@ -48,9 +48,13 @@ jobs:
           fi
           echo "ANDROID_DIR=$ANDROID_DIR" >> "$GITHUB_ENV"
 
-          SERVER_DIR="$(find extracted -type d -name server -print -quit)"
-          if [ -n "$SERVER_DIR" ]; then
-            echo "SERVER_DIR=$SERVER_DIR" >> "$GITHUB_ENV"
+          if [ -d "server" ]; then
+            echo "SERVER_DIR=server" >> "$GITHUB_ENV"
+          else
+            SERVER_DIR="$(find extracted -type d -name server -print -quit)"
+            if [ -n "$SERVER_DIR" ]; then
+              echo "SERVER_DIR=$SERVER_DIR" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Set up Java
@@ -77,6 +81,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
+      - name: Package extracted source for inspection
+        run: |
+          cd extracted
+          zip -qr ../YaSchool-extracted-source.zip .
+
+      - name: Upload extracted source
+        uses: actions/upload-artifact@v4
+        with:
+          name: YaSchool-Extracted-Source
+          path: YaSchool-extracted-source.zip
+          retention-days: 7
 
       - name: Run backend tests when present
         if: env.SERVER_DIR != ''
