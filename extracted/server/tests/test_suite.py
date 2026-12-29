@@ -532,3 +532,77 @@ class TimetableAdminTests(unittest.TestCase):
             self.call("POST","/api/admin/lessons",self.payload(start_time="12:30",end_time="11:00"),self.tokens["admin1"])
 
 
+
+
+# Registration policy regression tests: teachers are activated immediately,
+# while student and parent accounts still require teacher review.
+class RegistrationApprovalPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.old_db = app.DB
+        app.DB = Path(cls.tmp.name) / "registration-policy.db"
+        app.SESSIONS.clear()
+        app.REGISTRATION_ATTEMPTS.clear()
+        app.init_db()
+        cls.server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        app.DB = cls.old_db
+        app.SESSIONS.clear()
+        app.REGISTRATION_ATTEMPTS.clear()
+        cls.tmp.cleanup()
+
+    @classmethod
+    def call(cls, method, path, data=None, token=None):
+        body = None if data is None else json.dumps(data, ensure_ascii=False).encode()
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        req = Request(cls.base + path, data=body, headers=headers, method=method)
+        with urlopen(req) as response:
+            return json.loads(response.read())
+
+    def register(self, username, role):
+        return self.call("POST", "/api/register-request", {
+            "full_name": "Тестовый пользователь",
+            "username": username,
+            "password": "secure-test-password",
+            "role": role,
+            "class_name": "5А" if role == "student" else ""
+        })
+
+    def test_teacher_is_active_and_can_login_immediately(self):
+        result = self.register("new_teacher", "teacher")
+        self.assertTrue(result["ok"])
+        with app.conn() as c:
+            user = c.execute(
+                "SELECT active, role FROM users WHERE username=?",
+                ("new_teacher",)
+            ).fetchone()
+            self.assertEqual((user["active"], user["role"]), (1, "teacher"))
+        login = self.call("POST", "/api/login", {
+            "username": "new_teacher", "password": "secure-test-password"
+        })
+        self.assertTrue(login["token"])
+        self.assertEqual(login["user"]["role"], "teacher")
+
+    def test_student_registration_still_requires_teacher_review(self):
+        result = self.register("new_student", "student")
+        self.assertTrue(result["ok"])
+        with app.conn() as c:
+            user = c.execute(
+                "SELECT active, role FROM users WHERE username=?",
+                ("new_student",)
+            ).fetchone()
+            self.assertEqual((user["active"], user["role"]), (0, "student"))
+        with self.assertRaises(Exception):
+            self.call("POST", "/api/login", {
+                "username": "new_student", "password": "secure-test-password"
+            })
