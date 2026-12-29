@@ -8,12 +8,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import sqlite3, json, hashlib, secrets, hmac, re
 from pathlib import Path
+import os
 from datetime import date, datetime
 import io, tempfile, time
 from collections import defaultdict, deque
 
-HOST, PORT = "127.0.0.1", 8000
-DB = Path(__file__).with_name("yaschool.db")
+HOST, PORT = "0.0.0.0", int(os.environ.get("PORT", "8000"))
+DB = Path(os.environ.get("YASCHOOL_DB", str(Path(__file__).with_name("yaschool.db"))))
 SESSIONS = {}
 LOGIN_FAILURES = defaultdict(deque)
 LOGIN_LIMIT = 8
