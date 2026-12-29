@@ -20,7 +20,7 @@ LOGIN_FAILURES = defaultdict(deque)
 REGISTRATION_ATTEMPTS = defaultdict(deque)
 LOGIN_LIMIT = 8
 LOGIN_WINDOW_SECONDS = 300
-SESSION_TTL_SECONDS = 12 * 60 * 60
+SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 DEMO_MODE = os.environ.get('YASCHOOL_DEMO_MODE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 
 class ClosingConnection(sqlite3.Connection):
@@ -888,7 +888,7 @@ class Handler(BaseHTTPRequestHandler):
                     failures.append(now)
                     self.sendj(403,{"error":"Для 1–4 классов вход ученика отключён. Доступ предоставляется только родителям."});return
                 LOGIN_FAILURES.pop(client_ip,None)
-                tok=secrets.token_urlsafe(32);expires=time.time()+30*24*60*60
+                tok=secrets.token_urlsafe(32);expires=time.time()+SESSION_TTL_SECONDS
                 c.execute("INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)",(hashlib.sha256(tok.encode()).hexdigest(),r["id"],expires,datetime.now().isoformat(timespec="seconds")));c.commit()
                 self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"],"class_name":r["class_name"]}})
             return
