@@ -3,6 +3,8 @@
     <application
         android:allowBackup="false"
         android:label="YaSchool"
+        android:icon="@drawable/ic_yaschool"
+        android:roundIcon="@drawable/ic_yaschool"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false"
         android:supportsRtl="true">
