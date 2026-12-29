@@ -440,6 +440,14 @@ class Handler(BaseHTTPRequestHandler):
         u=self.require()
         if not u:return
         with conn() as c:
+            if path=="/api/teacher/registration-requests":
+                if u["role"]!="teacher": self.sendj(403,{"error":"Только учитель может просматривать заявки"}); return
+                rows=c.execute("SELECT id,username,full_name,role,class_id FROM users WHERE active=0 AND role IN ('student','parent','teacher') ORDER BY id").fetchall()
+                out=[]
+                for x in rows:
+                    cl=c.execute("SELECT name FROM classes WHERE id=?",(x["class_id"],)).fetchone() if x["class_id"] else None
+                    out.append({"id":x["id"],"username":x["username"],"full_name":x["full_name"],"role":x["role"],"class_name":cl["name"] if cl else ""})
+                self.sendj(200,{"rows":out}); return
             if path=="/api/lessons":
                 qs=parse_qs(urlparse(self.path).query)
                 try: selected=date.fromisoformat(qs.get("date",[date.today().isoformat()])[0])
@@ -881,6 +889,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         u=self.require()
         if not u:return
+        if path=="/api/teacher/registration-review":
+            if u["role"]!="teacher": self.sendj(403,{"error":"Только учитель может принимать заявки"}); return
+            try: user_id=int(data.get("user_id",0))
+            except (TypeError,ValueError): self.sendj(400,{"error":"Некорректный ID заявки"}); return
+            action=str(data.get("action",""))
+            with conn() as c:
+                pending=c.execute("SELECT id FROM users WHERE id=? AND active=0",(user_id,)).fetchone()
+                if not pending: self.sendj(404,{"error":"Заявка не найдена или уже обработана"}); return
+                if action=="approve":
+                    c.execute("UPDATE users SET active=1 WHERE id=?",(user_id,)); audit(c,u["id"],"registration_approved",f"user={user_id}")
+                elif action=="reject":
+                    c.execute("DELETE FROM users WHERE id=?",(user_id,)); audit(c,u["id"],"registration_rejected",f"user={user_id}")
+                else: self.sendj(400,{"error":"Неизвестное действие"}); return
+                c.commit(); self.sendj(200,{"ok":True}); return
         # Ученики и родители имеют режим просмотра школьных данных.
         # Разрешены только выход, смена собственного пароля и отметка личных уведомлений.
         if u["role"] in ("student","parent") and path not in (
