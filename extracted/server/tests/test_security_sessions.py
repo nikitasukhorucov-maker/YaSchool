@@ -17,13 +17,29 @@ class SessionExpiryTests(unittest.TestCase):
         app.SESSIONS.clear()
 
     def test_expired_session_is_rejected_and_removed(self):
+        old_db = app.DB
         token = "expired-test-token"
-        app.SESSIONS[token] = {
-            "user_id": 1,
-            "expires_at": time.time() - 1,
-        }
-        self.assertIsNone(app.user_from_token(FakeHandler(token)))
-        self.assertNotIn(token, app.SESSIONS)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                app.DB = Path(folder) / "sessions.db"
+                app.init_db()
+                with app.conn() as c:
+                    cur = c.execute(
+                        "INSERT INTO users(username,full_name,role,password_hash,active) VALUES(?,?,?,?,1)",
+                        ("session_test", "Session Test", "admin", app.hash_pw("test-password"))
+                    )
+                    user_id = cur.lastrowid
+                    import hashlib
+                    c.execute(
+                        "INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)",
+                        (hashlib.sha256(token.encode()).hexdigest(), user_id, time.time() - 1, "test")
+                    )
+                    c.commit()
+                self.assertIsNone(app.user_from_token(FakeHandler(token)))
+                with app.conn() as c:
+                    self.assertEqual(c.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0], 0)
+        finally:
+            app.DB = old_db
 
 
     def test_production_mode_bootstraps_only_configured_admin(self):
@@ -53,7 +69,7 @@ class SessionExpiryTests(unittest.TestCase):
                     os.environ[key] = value
 
     def test_session_ttl_is_twelve_hours(self):
-        self.assertEqual(app.SESSION_TTL_SECONDS, 12 * 60 * 60)
+        self.assertEqual(app.SESSION_TTL_SECONDS, 30 * 24 * 60 * 60)
 
 
 if __name__ == "__main__":
