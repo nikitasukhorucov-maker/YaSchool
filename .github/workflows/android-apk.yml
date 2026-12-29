@@ -34,7 +34,14 @@ jobs:
           echo "Archive contents:"
           find extracted -maxdepth 3 -type f | head -100
 
-          ANDROID_DIR="$(find extracted -type f \\( -name settings.gradle -o -name settings.gradle.kts \\) -print -quit | xargs -r dirname)"
+          SETTINGS_FILE="$(find extracted -type f -name settings.gradle -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            SETTINGS_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
+          fi
+          ANDROID_DIR=""
+          if [ -n "$SETTINGS_FILE" ]; then
+            ANDROID_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
           if [ -z "$ANDROID_DIR" ]; then
             echo "Could not find Android Gradle project (settings.gradle/settings.gradle.kts)."
             exit 1
