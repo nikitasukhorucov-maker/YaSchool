@@ -54,6 +54,12 @@ def audit(c, actor, action, details):
     c.execute("INSERT INTO audit_log(actor_id,action,details,created_at) VALUES(?,?,?,?)",
               (actor, action, details, datetime.now().isoformat(timespec="seconds")))
 
+CLASS_LETTERS = ("А", "Б", "В", "Г", "Д", "Е", "Ж", "З")
+
+def class_grade(class_name):
+    match = re.match(r"^(\d{1,2})", str(class_name or ""))
+    return int(match.group(1)) if match else None
+
 def init_db():
     with conn() as c:
         c.executescript("""
@@ -183,6 +189,10 @@ def init_db():
           created_at TEXT NOT NULL
         );
         """)
+        # Подготовить параллели 1–11 классов с отдельными буквами.
+        for grade in range(1, 12):
+            for letter in CLASS_LETTERS:
+                c.execute("INSERT OR IGNORE INTO classes(name) VALUES(?)", (f"{grade}{letter}",))
         if DEMO_MODE:
             c.execute("INSERT OR IGNORE INTO classes(name) VALUES('9А')")
             cid = c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
@@ -269,8 +279,15 @@ def user_from_token(handler):
         SESSIONS.pop(token,None)
         return None
     with conn() as c:
-        r=c.execute("SELECT id,username,full_name,role,class_id FROM users WHERE id=? AND active=1",(session["user_id"],)).fetchone()
-        return dict(r) if r else None
+        r=c.execute("""SELECT u.id,u.username,u.full_name,u.role,u.class_id,cl.name class_name
+                       FROM users u LEFT JOIN classes cl ON cl.id=u.class_id
+                       WHERE u.id=? AND u.active=1""",(session["user_id"],)).fetchone()
+        if not r:
+            return None
+        if r["role"] == "student" and class_grade(r["class_name"]) not in range(5, 12):
+            SESSIONS.pop(token, None)
+            return None
+        return dict(r)
 
 PAGE = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>YaSchool 22.0</title><style>
@@ -426,6 +443,13 @@ class Handler(BaseHTTPRequestHandler):
                     FROM lessons l JOIN subjects s ON s.id=l.subject_id
                     JOIN users t ON t.id=l.teacher_id LEFT JOIN rooms r ON r.id=l.room_id
                     ORDER BY l.weekday,l.lesson_no""").fetchall()
+                if u["role"] == "student":
+                    rows = [x for x in rows if x["class_id"] == u["class_id"]]
+                elif u["role"] == "parent":
+                    allowed_classes = {x["class_id"] for x in c.execute("SELECT st.class_id FROM parent_links p JOIN users st ON st.id=p.student_id WHERE p.parent_id=? AND st.class_id IS NOT NULL", (u["id"],)).fetchall()}
+                    rows = [x for x in rows if x["class_id"] in allowed_classes]
+                elif u["role"] == "teacher":
+                    rows = [x for x in rows if x["teacher_id"] == u["id"]]
                 out=[]
                 # Обычные уроки выбранного дня, кроме тех, которые перенесены с этой даты.
                 for x in rows:
@@ -816,13 +840,18 @@ class Handler(BaseHTTPRequestHandler):
             if len(failures)>=LOGIN_LIMIT:
                 self.sendj(429,{"error":"Слишком много неудачных попыток. Повторите позже."});return
             with conn() as c:
-                r=c.execute("SELECT * FROM users WHERE username=? AND active=1",(str(data.get("username",""))[:100],)).fetchone()
+                r=c.execute("""SELECT u.*,cl.name class_name FROM users u
+                               LEFT JOIN classes cl ON cl.id=u.class_id
+                               WHERE u.username=? AND u.active=1""",(str(data.get("username",""))[:100],)).fetchone()
                 if not r or not check_pw(str(data.get("password",""))[:128],r["password_hash"]):
                     failures.append(now)
                     self.sendj(401,{"error":"Неверный логин или пароль"});return
+                if r["role"] == "student" and class_grade(r["class_name"]) not in range(5, 12):
+                    failures.append(now)
+                    self.sendj(403,{"error":"Для 1–4 классов вход ученика отключён. Доступ предоставляется только родителям."});return
                 LOGIN_FAILURES.pop(client_ip,None)
                 tok=secrets.token_urlsafe(32);SESSIONS[tok]={"user_id":r["id"],"expires_at":time.time()+SESSION_TTL_SECONDS}
-                self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"]}})
+                self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"],"class_name":r["class_name"]}})
             return
         u=self.require()
         if not u:return
@@ -912,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path=="/api/admin/classes":
                     if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может создавать классы"});return
                     name=str(data.get("name","")).strip()
-                    if not re.fullmatch(r"[0-9]{1,2}[А-ЯA-ZЁа-яё]{1,2}",name):self.sendj(400,{"error":"Название класса: например, 10Б или 9А"});return
+                    if not re.fullmatch(r"(?:[1-9]|1[01])[А-ЯЁ]",name):self.sendj(400,{"error":"Класс должен быть от 1А до 11З. Допустимые буквы: А, Б, В, Г, Д, Е, Ж, З."});return
                     try:c.execute("INSERT INTO classes(name) VALUES(?)",(name,))
                     except sqlite3.IntegrityError:self.sendj(409,{"error":"Такой класс уже существует"});return
                     audit(c,u["id"],"class_created",name);c.commit();self.sendj(201,{"ok":True});return
