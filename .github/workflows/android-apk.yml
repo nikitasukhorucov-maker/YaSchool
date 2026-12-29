@@ -48,13 +48,9 @@ jobs:
           fi
           echo "ANDROID_DIR=$ANDROID_DIR" >> "$GITHUB_ENV"
 
-          if [ -d "server" ]; then
-            echo "SERVER_DIR=server" >> "$GITHUB_ENV"
-          else
-            SERVER_DIR="$(find extracted -type d -name server -print -quit)"
-            if [ -n "$SERVER_DIR" ]; then
-              echo "SERVER_DIR=$SERVER_DIR" >> "$GITHUB_ENV"
-            fi
+          SERVER_DIR="$(find extracted -type d -name server -print -quit)"
+          if [ -n "$SERVER_DIR" ]; then
+            echo "SERVER_DIR=$SERVER_DIR" >> "$GITHUB_ENV"
           fi
 
       - name: Set up Java
