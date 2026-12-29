@@ -70,6 +70,7 @@ def init_db():
           role TEXT NOT NULL CHECK(role IN ('student','teacher','admin','parent')),
           class_id INTEGER REFERENCES classes(id), password_hash TEXT NOT NULL, active INTEGER DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at REAL NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS subjects(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS teacher_subjects(
@@ -274,12 +275,13 @@ def init_db():
 
 def user_from_token(handler):
     token=handler.headers.get("Authorization","").removeprefix("Bearer ").strip()
-    session=SESSIONS.get(token)
-    if not session:return None
-    if session["expires_at"] <= time.time():
-        SESSIONS.pop(token,None)
-        return None
+    if not token:return None
+    token_hash=hashlib.sha256(token.encode()).hexdigest()
     with conn() as c:
+        session=c.execute("SELECT user_id,expires_at FROM auth_sessions WHERE token_hash=?",(token_hash,)).fetchone()
+        if not session:return None
+        if session["expires_at"]<=time.time():
+            c.execute("DELETE FROM auth_sessions WHERE token_hash=?",(token_hash,));c.commit();return None
         r=c.execute("""SELECT u.id,u.username,u.full_name,u.role,u.class_id,cl.name class_name
                        FROM users u LEFT JOIN classes cl ON cl.id=u.class_id
                        WHERE u.id=? AND u.active=1""",(session["user_id"],)).fetchone()
@@ -322,8 +324,8 @@ async function api(path,method="GET",body=null){if(me&&["student","parent"].incl
 function showAuth(which){$("loginForm").classList.toggle("hidden",which!=="loginForm");$("registerForm").classList.toggle("hidden",which!=="registerForm");$("showLogin").classList.toggle("alt",which!=="loginForm");$("showRegister").classList.toggle("alt",which!=="registerForm")}
 function toggleRegClass(){$("regClassWrap").classList.toggle("hidden",$("regRole").value!=="student")}
 async function submitRegistration(){let payload={full_name:$("regFullName").value,username:$("regUsername").value,password:$("regPassword").value,role:$("regRole").value,class_name:$("regClass").value};try{let r=await fetch("/api/register-request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});let d=await r.json();if(!r.ok)throw Error(d.error||"Ошибка");$("regStatus").textContent="Заявка отправлена. Дождитесь одобрения учителем.";$("regPassword").value=""}catch(e){$("regStatus").textContent=e.message}}
-async function login(){try{let d=await api("/api/login","POST",{username:$("username").value,password:$("password").value});token=d.token;me=d.user;$("login").classList.add("hidden");$("app").classList.remove("hidden");$("userlabel").textContent=me.full_name;$("hello").textContent="Здравствуйте, "+me.full_name;$("role").textContent="Роль: "+({student:"ученик · только просмотр",teacher:"учитель · просмотр и редактирование",admin:"администрация",parent:"родитель · только просмотр"}[me.role]);$("readonlyNotice").classList.toggle("hidden",!["student","parent"].includes(me.role));document.querySelectorAll("[data-tab]").forEach(b=>{b.classList.toggle("hidden",(["student","parent"].includes(me.role)&&["absence","requests","messages"].includes(b.dataset.tab))||(me.role!=="admin"&&b.dataset.tab==="adminpanel"))});$("absenceForm").classList.toggle("hidden",me.role!=="teacher");$("absenceDenied").classList.toggle("hidden",me.role==="teacher");await refresh()}catch(e){$("err").textContent=e.message}}
-async function logout(){try{await api("/api/logout","POST",{})}catch(e){}token="";me=null;$("app").classList.add("hidden");$("login").classList.remove("hidden")}
+async function login(){try{let d=await api("/api/login","POST",{username:$("username").value,password:$("password").value});token=d.token;try{localStorage.setItem("yaschool-auth-token",token)}catch(e){}me=d.user;$("login").classList.add("hidden");$("app").classList.remove("hidden");$("userlabel").textContent=me.full_name;$("hello").textContent="Здравствуйте, "+me.full_name;$("role").textContent="Роль: "+({student:"ученик · только просмотр",teacher:"учитель · просмотр и редактирование",admin:"администрация",parent:"родитель · только просмотр"}[me.role]);$("readonlyNotice").classList.toggle("hidden",!["student","parent"].includes(me.role));document.querySelectorAll("[data-tab]").forEach(b=>{b.classList.toggle("hidden",(["student","parent"].includes(me.role)&&["absence","requests","messages"].includes(b.dataset.tab))||(me.role!=="admin"&&b.dataset.tab==="adminpanel"))});$("absenceForm").classList.toggle("hidden",me.role!=="teacher");$("absenceDenied").classList.toggle("hidden",me.role==="teacher");await refresh()}catch(e){$("err").textContent=e.message}}
+async function logout(){try{await api("/api/logout","POST",{})}catch(e){}token="";try{localStorage.removeItem("yaschool-auth-token")}catch(e){}me=null;$("app").classList.add("hidden");$("login").classList.remove("hidden")}
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.add("hidden"));$(b.dataset.tab).classList.remove("hidden");document.querySelectorAll("[data-tab]").forEach(x=>{x.classList.remove("on");x.classList.add("alt")});b.classList.add("on");b.classList.remove("alt");if(b.dataset.tab==="adminpanel")loadAdmin();if(b.dataset.tab==="assessments")loadAssessments()});
 async function refresh(){await loadLessons();await loadProgress();await loadRequests();await loadNotifications();await loadPeople();await loadAnnouncements();await loadAcademic();await loadCalendar();await loadMaterials();if(["teacher","admin"].includes(me.role))await loadReports();await loadFinalGrades();await loadAssessments()}
 async function loadProgress(studentId=null){try{let picker=$('progressChildPicker');if(['teacher','admin'].includes(me.role)&&!studentId){picker.classList.remove('hidden');let people=me.role==='admin'?await api('/api/admin/people'):await api('/api/people');let rows=people.rows.filter(x=>x.role==='student'||x.role_label==='ученик');$('progressChild').innerHTML=rows.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join('');if(!rows.length){$('progressData').textContent='Нет доступных учеников.';return}$('progressChild').onchange=()=>loadProgress(+$('progressChild').value);studentId=+$('progressChild').value}else if(me.role==='parent'){picker.classList.remove('hidden')}let q=studentId?'?student_id='+studentId:'';let d=await api('/api/progress'+q);if(me.role==='parent'){$('progressChild').innerHTML=(d.children||[]).map(x=>`<option value="${x.id}" ${d.student&&x.id===d.student.id?'selected':''}>${escapeHtml(x.full_name)}</option>`).join('');$('progressChild').onchange=()=>loadProgress(+$('progressChild').value)}if(!d.student){$('progressData').textContent='Нет связанных учеников. Обратитесь к администрации школы, чтобы связать родительский аккаунт с ребёнком.';return}let g=d.grades.map(x=>`<div class="candidate"><b>${escapeHtml(x.subject)}</b> · средний балл: <b>${x.average??'—'}</b> · оценок: ${x.count}</div>`).join('');let a=d.attendance,h=d.homework,t=d.tests;let trend=d.grade_trend||[];let bars=trend.length?`<div class="candidate"><div style="display:flex;align-items:end;gap:8px;height:130px;padding:8px 0;border-bottom:1px solid var(--border)">${trend.map(x=>`<div title="${escapeHtml(x.month)}: ${x.average} (${x.count} оценок)" style="flex:1;min-width:0;height:${Math.max(4,Number(x.average||0)*20)}%;background:var(--accent);border-radius:5px 5px 0 0"></div>`).join('')}</div><div style="display:flex;gap:8px">${trend.map(x=>`<span class="muted" style="flex:1;text-align:center;font-size:11px">${escapeHtml(x.month.slice(5))}</span>`).join('')}</div>${trend.map(x=>`<p class="muted">${escapeHtml(x.month)}: <b>${x.average}</b> · ${x.count} оценок</p>`).join('')}</div>`:'<p class="muted">Для динамики пока недостаточно оценок с датами.</p>';let terms=Object.entries(d.term_comparison||{}).map(([subject,items])=>{let name=(d.grades.find(x=>String(x.subject_id)===subject)||{}).subject||'Предмет';return `<div class="candidate"><b>${escapeHtml(name)}</b><p>${items.map(x=>escapeHtml(x.school_year+' · '+x.period+': '+x.grade)).join(' | ')}</p></div>`}).join('');$('progressData').innerHTML=`<h3>${escapeHtml(d.student.full_name)}</h3><div class="grid"><div class="stat"><b>${d.overall_average??'—'}</b>Средний балл</div><div class="stat"><b>${a.present}</b>Присутствий</div><div class="stat"><b>${a.absent}</b>Пропусков</div><div class="stat"><b>${h.reviewed}/${h.total}</b>Работ проверено</div><div class="stat"><b>${t.completed}</b>Тестов пройдено</div><div class="stat"><b>${t.average_percent??'—'}%</b>Средний результат тестов</div></div><h3>По предметам</h3>${g||'<p class="muted">Оценок пока нет.</p>'}<h3>Динамика среднего балла (до 12 месяцев)</h3>${bars}<h3>Итоговые оценки по четвертям</h3>${terms||'<p class="muted">Итоговые оценки пока не выставлены.</p>'}<h3>Домашние задания</h3><p class="muted">Сдано: ${h.submitted} · На проверке: ${h.pending} · Возвращено: ${h.returned}</p>`}catch(e){$('progressData').textContent=e.message}}
@@ -873,7 +875,8 @@ class Handler(BaseHTTPRequestHandler):
                     failures.append(now)
                     self.sendj(403,{"error":"Для 1–4 классов вход ученика отключён. Доступ предоставляется только родителям."});return
                 LOGIN_FAILURES.pop(client_ip,None)
-                tok=secrets.token_urlsafe(32);SESSIONS[tok]={"user_id":r["id"],"expires_at":time.time()+SESSION_TTL_SECONDS}
+                tok=secrets.token_urlsafe(32);expires=time.time()+30*24*60*60
+                c.execute("INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)",(hashlib.sha256(tok.encode()).hexdigest(),r["id"],expires,datetime.now().isoformat(timespec="seconds")));c.commit()
                 self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"],"class_name":r["class_name"]}})
             return
         u=self.require()
@@ -1210,7 +1213,7 @@ class Handler(BaseHTTPRequestHandler):
                     audit(c,u["id"],"announcement_published",title[:100])
                     c.commit();self.sendj(201,{"ok":True})
                 elif path=="/api/logout":
-                    SESSIONS.pop(self.headers.get("Authorization","").removeprefix("Bearer ").strip(),None);self.sendj(200,{"ok":True})
+                    raw=self.headers.get("Authorization","").removeprefix("Bearer ").strip();c.execute("DELETE FROM auth_sessions WHERE token_hash=?",(hashlib.sha256(raw.encode()).hexdigest(),));c.commit();self.sendj(200,{"ok":True})
                 elif path=="/api/absence":
                     if u["role"]!="teacher":self.sendj(403,{"error":"Заявку может отправить только учитель"});return
                     day=date.fromisoformat(str(data.get("absence_date","")))
