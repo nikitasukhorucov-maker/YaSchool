@@ -20,6 +20,8 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -29,6 +31,10 @@ import java.net.URISyntaxException;
 public class MainActivity extends Activity {
     private static final String PREFS = "yaschool_settings";
     private static final String KEY_URL = "server_url";
+    private static final String KEY_REGION = "selected_region";
+    private static final String[] REGIONS = {
+        "Республика Адыгея","Республика Алтай","Республика Башкортостан","Республика Бурятия","Республика Дагестан","Республика Ингушетия","Кабардино-Балкарская Республика","Республика Калмыкия","Карачаево-Черкесская Республика","Республика Карелия","Республика Коми","Республика Крым","Республика Марий Эл","Республика Мордовия","Республика Саха (Якутия)","Республика Северная Осетия — Алания","Республика Татарстан","Республика Тыва","Удмуртская Республика","Республика Хакасия","Чеченская Республика","Чувашская Республика","Алтайский край","Краснодарский край","Красноярский край","Приморский край","Ставропольский край","Хабаровский край","Амурская область","Архангельская область","Астраханская область","Белгородская область","Брянская область","Владимирская область","Волгоградская область","Вологодская область","Воронежская область","Запорожская область","Ивановская область","Иркутская область","Калининградская область","Калужская область","Камчатский край","Кемеровская область — Кузбасс","Кировская область","Костромская область","Курганская область","Курская область","Ленинградская область","Липецкая область","Магаданская область","Московская область","Мурманская область","Нижегородская область","Новгородская область","Новосибирская область","Омская область","Оренбургская область","Орловская область","Пензенская область","Пермский край","Псковская область","Ростовская область","Рязанская область","Самарская область","Саратовская область","Сахалинская область","Свердловская область","Смоленская область","Тамбовская область","Тверская область","Томская область","Тульская область","Тюменская область","Ульяновская область","Херсонская область","Челябинская область","Ярославская область","Москва","Санкт-Петербург","Севастополь","Еврейская автономная область","Ненецкий автономный округ","Ханты-Мансийский автономный округ — Югра","Чукотский автономный округ","Ямало-Ненецкий автономный округ"
+    };
     private WebView webView;
     private LinearLayout root;
     private String serverHost;
@@ -77,6 +83,31 @@ public class MainActivity extends Activity {
         info.setTextColor(Color.DKGRAY);
         info.setPadding(0, 28, 0, 20);
         root.addView(info);
+
+        TextView regionLabel = new TextView(this);
+        regionLabel.setText("Регион России");
+        regionLabel.setTextSize(15);
+        regionLabel.setTextColor(Color.DKGRAY);
+        regionLabel.setPadding(0, 12, 0, 4);
+        root.addView(regionLabel);
+
+        Spinner regionPicker = new Spinner(this);
+        ArrayAdapter<String> regionAdapter = new ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item, REGIONS);
+        regionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        regionPicker.setAdapter(regionAdapter);
+        String selectedRegion = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_REGION, "Москва");
+        for (int i = 0; i < REGIONS.length; i++) {
+            if (REGIONS[i].equals(selectedRegion)) { regionPicker.setSelection(i); break; }
+        }
+        root.addView(regionPicker, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView regionNote = new TextView(this);
+        regionNote.setText("Сейчас используется общий сервер YaSchool. Отдельные региональные серверы будут подключаться после их официального развёртывания.");
+        regionNote.setTextSize(12);
+        regionNote.setTextColor(Color.GRAY);
+        regionNote.setPadding(0, 4, 0, 12);
+        root.addView(regionNote);
 
         EditText address = new EditText(this);
         address.setSingleLine(true);
