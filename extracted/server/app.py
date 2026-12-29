@@ -9,11 +9,15 @@ from urllib.parse import urlparse, parse_qs
 import sqlite3, json, hashlib, secrets, hmac, re
 from pathlib import Path
 from datetime import date, datetime
-import io, tempfile
+import io, tempfile, time
+from collections import defaultdict, deque
 
 HOST, PORT = "127.0.0.1", 8000
 DB = Path(__file__).with_name("yaschool.db")
 SESSIONS = {}
+LOGIN_FAILURES = defaultdict(deque)
+LOGIN_LIMIT = 8
+LOGIN_WINDOW_SECONDS = 300
 
 class ClosingConnection(sqlite3.Connection):
     """Close SQLite connections after a `with conn()` block."""
@@ -361,8 +365,16 @@ $("absDate").value=new Date().toISOString().slice(0,10);
 class Handler(BaseHTTPRequestHandler):
     def sendj(self, status, obj):
         b=json.dumps(obj,ensure_ascii=False).encode()
-        self.send_response(status);self.send_header("Content-Type","application/json; charset=utf-8")
-        self.send_header("Content-Length",str(len(b)));self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b)
+        self.send_response(status)
+        self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Content-Length",str(len(b)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("X-Frame-Options","DENY")
+        self.send_header("Permissions-Policy","camera=(), microphone=(), geolocation=()")
+        self.end_headers()
+        self.wfile.write(b)
     def body(self):
         n=int(self.headers.get("Content-Length","0"))
         if n>100000: raise ValueError()
@@ -373,6 +385,14 @@ class Handler(BaseHTTPRequestHandler):
         return u
     def do_GET(self):
         path=urlparse(self.path).path
+        if path=="/healthz":
+            try:
+                with conn() as c:
+                    c.execute("SELECT 1").fetchone()
+                self.sendj(200,{"status":"ok","service":"yaschool"})
+            except sqlite3.Error:
+                self.sendj(503,{"status":"unavailable","service":"yaschool"})
+            return
         if path=="/":
             b=PAGE.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.send_header("X-Content-Type-Options","nosniff");self.send_header("Referrer-Policy","same-origin");self.send_header("X-Frame-Options","DENY");self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b);return
         u=self.require()
@@ -769,10 +789,19 @@ class Handler(BaseHTTPRequestHandler):
         try:data=self.body()
         except Exception:self.sendj(400,{"error":"Некорректный запрос"});return
         if path=="/api/login":
+            client_ip=self.client_address[0]
+            now=time.monotonic()
+            failures=LOGIN_FAILURES[client_ip]
+            while failures and now-failures[0]>LOGIN_WINDOW_SECONDS:
+                failures.popleft()
+            if len(failures)>=LOGIN_LIMIT:
+                self.sendj(429,{"error":"Слишком много неудачных попыток. Повторите позже."});return
             with conn() as c:
-                r=c.execute("SELECT * FROM users WHERE username=? AND active=1",(str(data.get("username","")),)).fetchone()
-                if not r or not check_pw(str(data.get("password","")),r["password_hash"]):
+                r=c.execute("SELECT * FROM users WHERE username=? AND active=1",(str(data.get("username",""))[:100],)).fetchone()
+                if not r or not check_pw(str(data.get("password",""))[:128],r["password_hash"]):
+                    failures.append(now)
                     self.sendj(401,{"error":"Неверный логин или пароль"});return
+                LOGIN_FAILURES.pop(client_ip,None)
                 tok=secrets.token_urlsafe(32);SESSIONS[tok]=r["id"]
                 self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"]}})
             return
