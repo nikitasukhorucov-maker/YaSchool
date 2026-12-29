@@ -131,7 +131,10 @@ public class MainActivity extends Activity {
         connect.setOnClickListener(v -> {
             try {
                 String value = normalizeAndValidate(address.getText().toString());
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL, value).apply();
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_URL, value)
+                    .putString(KEY_REGION, String.valueOf(regionPicker.getSelectedItem()))
+                    .apply();
                 ((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE))
                     .hideSoftInputFromWindow(address.getWindowToken(), 0);
                 openSchool(value);
