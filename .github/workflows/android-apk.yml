@@ -30,8 +30,12 @@ jobs:
             echo "Project ZIP archive was not found."
             exit 1
           fi
-          mkdir -p extracted
-          unzip -q "$ARCHIVE" -d extracted
+          if [ -f extracted/server/app.py ] && [ -f extracted/android/settings.gradle ]; then
+            echo "Using the maintained extracted source already committed to the repository."
+          else
+            mkdir -p extracted
+            unzip -oq "$ARCHIVE" -d extracted
+          fi
           echo "Archive contents:"
           find extracted -maxdepth 3 -type f | head -100
 
