@@ -778,6 +778,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         u=self.require()
         if not u:return
+        # Ученики и родители имеют режим просмотра школьных данных.
+        # Разрешены только выход, смена собственного пароля и отметка личных уведомлений.
+        if u["role"] in ("student","parent") and path not in (
+            "/api/logout", "/api/profile/password", "/api/notifications/read"
+        ):
+            self.sendj(403,{"error":"Для вашего аккаунта доступен только просмотр. Изменения доступны учителям."})
+            return
         try:
             with conn() as c:
                 if path=="/api/profile/password":
