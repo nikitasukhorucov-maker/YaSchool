@@ -19,6 +19,7 @@ SESSIONS = {}
 LOGIN_FAILURES = defaultdict(deque)
 LOGIN_LIMIT = 8
 LOGIN_WINDOW_SECONDS = 300
+SESSION_TTL_SECONDS = 12 * 60 * 60
 
 class ClosingConnection(sqlite3.Connection):
     """Close SQLite connections after a `with conn()` block."""
@@ -250,10 +251,13 @@ def init_db():
 
 def user_from_token(handler):
     token=handler.headers.get("Authorization","").removeprefix("Bearer ").strip()
-    uid=SESSIONS.get(token)
-    if not uid:return None
+    session=SESSIONS.get(token)
+    if not session:return None
+    if session["expires_at"] <= time.time():
+        SESSIONS.pop(token,None)
+        return None
     with conn() as c:
-        r=c.execute("SELECT id,username,full_name,role,class_id FROM users WHERE id=? AND active=1",(uid,)).fetchone()
+        r=c.execute("SELECT id,username,full_name,role,class_id FROM users WHERE id=? AND active=1",(session["user_id"],)).fetchone()
         return dict(r) if r else None
 
 PAGE = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -803,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
                     failures.append(now)
                     self.sendj(401,{"error":"Неверный логин или пароль"});return
                 LOGIN_FAILURES.pop(client_ip,None)
-                tok=secrets.token_urlsafe(32);SESSIONS[tok]=r["id"]
+                tok=secrets.token_urlsafe(32);SESSIONS[tok]={"user_id":r["id"],"expires_at":time.time()+SESSION_TTL_SECONDS}
                 self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"]}})
             return
         u=self.require()
