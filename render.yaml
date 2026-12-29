@@ -1,17 +1,50 @@
 services:
   - type: web
-    name: yaschool-api
+    name: yaschool
     runtime: python
-    rootDir: server
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health
-    envVars:
-      - key: YASCHOOL_SECRET
-        generateValue: true
-      - key: YASCHOOL_DB
-        value: /var/data/yaschool.db
+    buildCommand: |
+      python -m pip install -r server/requirements.txt
+      python - <<'PY'
+      from pathlib import Path
+      import os
+      import zipfile
+
+      archive = Path("YaSchool_Android_APK_BUILD_PACKAGE.zip")
+      if not archive.exists():
+          raise SystemExit("Не найден YaSchool_Android_APK_BUILD_PACKAGE.zip")
+      target = Path("deploy_source")
+      target.mkdir(exist_ok=True)
+      with zipfile.ZipFile(archive) as z:
+          z.extractall(target)
+      app = target / "server" / "app.py"
+      if not app.exists():
+          candidates = list(target.rglob("app.py"))
+          candidates = [p for p in candidates if p.parent.name == "server"]
+          if not candidates:
+              raise SystemExit("В архиве не найдена server/app.py")
+          app = candidates[0]
+      source = app.read_text(encoding="utf-8")
+      source = source.replace(
+          "import sqlite3, json, hashlib, secrets, hmac, re",
+          "import os, sqlite3, json, hashlib, secrets, hmac, re"
+      )
+      source = source.replace(
+          'HOST, PORT = "127.0.0.1", 8000',
+          'HOST, PORT = "0.0.0.0", int(os.environ.get("PORT", "10000"))'
+      )
+      source = source.replace(
+          'DB = Path(__file__).with_name("yaschool.db")',
+          'DB = Path(os.environ.get("YASCHOOL_DB", str(Path(__file__).with_name("yaschool.db"))))'
+      )
+      app.write_text(source, encoding="utf-8")
+      print(f"Подготовлен сервер: {app}")
+      PY
+    startCommand: python deploy_source/server/app.py
+    healthCheckPath: /
     disk:
       name: yaschool-data
       mountPath: /var/data
       sizeGB: 1
+    envVars:
+      - key: YASCHOOL_DB
+        value: /var/data/yaschool.db
