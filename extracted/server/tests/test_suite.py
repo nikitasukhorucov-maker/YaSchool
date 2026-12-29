@@ -476,7 +476,7 @@ class TimetableAdminTests(unittest.TestCase):
         cls.tokens={n:cls.call("POST","/api/login",{"username":n,"password":"school123"})["token"] for n in ("admin1","teacher1","student1")}
         with app.conn() as c:
             cls.class9=c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
-            c.execute("INSERT INTO classes(name) VALUES('10Б')"); cls.class10=c.execute("SELECT id FROM classes WHERE name='10Б'").fetchone()[0]
+            c.execute("INSERT OR IGNORE INTO classes(name) VALUES('10Б')"); cls.class10=c.execute("SELECT id FROM classes WHERE name='10Б'").fetchone()[0]
             cls.math=c.execute("SELECT id FROM subjects WHERE name='Математика'").fetchone()[0]
             cls.eng=c.execute("SELECT id FROM subjects WHERE name='Английский язык'").fetchone()[0]
             cls.t1=c.execute("SELECT id FROM users WHERE username='teacher1'").fetchone()[0]
