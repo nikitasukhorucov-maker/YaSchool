@@ -112,10 +112,10 @@ class AssessmentTests(unittest.TestCase):
     def test_student_gets_questions_without_correct_answers(self):
         aid=self.create(); data=self.call('GET','/api/assessments',token=self.student); item=next(x for x in data['rows'] if x['id']==aid)
         self.assertNotIn('correct_index',item['questions'][0]); self.assertEqual(item['remaining_attempts'],1)
-    def test_auto_grading_and_attempt_limit(self):
-        aid=self.create(); result=self.call('POST','/api/assessments/submit',{'assessment_id':aid,'answers':[1,0]},self.student)
-        self.assertEqual((result['score'],result['total'],result['percent']),(2,2,100))
-        with self.assertRaises(Exception):self.call('POST','/api/assessments/submit',{'assessment_id':aid,'answers':[1,0]},self.student)
+    def test_student_is_read_only_and_cannot_submit_assessment(self):
+        aid=self.create()
+        with self.assertRaises(Exception):
+            self.call('POST','/api/assessments/submit',{'assessment_id':aid,'answers':[1,0]},self.student)
     def test_parent_cannot_create_or_view_assessments(self):
         with self.assertRaises(Exception):self.call('GET','/api/assessments',token=self.parent)
         with self.assertRaises(Exception):self.call('POST','/api/assessments',{'title':'x'},self.parent)
@@ -242,20 +242,14 @@ class HomeworkWorkflowTests(unittest.TestCase):
         with urlopen(req) as response:
             return json.loads(response.read())
 
-    def test_student_can_submit_and_teacher_can_review(self):
-        self.call("POST", "/api/homework/submit", {
-            "homework_id": self.homework_id, "answer": "Проверочный ответ"
-        }, self.student)
-        rows = self.call("GET", "/api/homework/submissions", token=self.teacher)["rows"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["status"], "submitted")
-        self.call("POST", "/api/homework/review", {
-            "submission_id": rows[0]["id"], "status": "reviewed",
-            "teacher_comment": "Принято"
-        }, self.teacher)
-        own = self.call("GET", "/api/homework/submissions", token=self.student)["rows"]
-        self.assertEqual(own[0]["status"], "reviewed")
-        self.assertEqual(own[0]["teacher_comment"], "Принято")
+    def test_student_is_read_only_and_cannot_submit_homework(self):
+        with self.assertRaises(Exception):
+            self.call("POST", "/api/homework/submit", {
+                "homework_id": self.homework_id, "answer": "Проверочный ответ"
+            }, self.student)
+        # Ученик по-прежнему может читать список своих работ.
+        own = self.call("GET", "/api/homework/submissions", token=self.student)
+        self.assertIn("rows", own)
 
     def test_teacher_cannot_submit_as_student(self):
         with self.assertRaises(Exception):
