@@ -262,15 +262,18 @@ def init_db():
                 c.execute("INSERT INTO school_events(author_id,title,description,event_date,event_type,audience,created_at) VALUES(?,?,?,?,?,?,?)",
                           (ids["admin1"],"Школьный день открытых дверей","Демонстрационное событие календаря.","2027-02-10","event","all",datetime.now().isoformat(timespec="seconds")))
     
-        else:
-            admin_username = os.environ.get("YASCHOOL_ADMIN_USERNAME", "").strip()
-            admin_password = os.environ.get("YASCHOOL_ADMIN_PASSWORD", "")
-            admin_name = os.environ.get("YASCHOOL_ADMIN_FULL_NAME", "").strip()
-            if admin_username and admin_password and admin_name:
-                existing = c.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()
-                if not existing:
-                    c.execute("INSERT INTO users(username,full_name,role,password_hash) VALUES(?,?, 'admin', ?)",
-                              (admin_username, admin_name, hash_pw(admin_password)))
+        admin_username = os.environ.get("YASCHOOL_ADMIN_USERNAME", "").strip()
+        admin_password = os.environ.get("YASCHOOL_ADMIN_PASSWORD", "")
+        admin_name = os.environ.get("YASCHOOL_ADMIN_FULL_NAME", "").strip()
+        if admin_username and admin_password and admin_name:
+            existing = c.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()
+            if existing:
+                c.execute("UPDATE users SET full_name=?, role='admin', class_id=NULL, password_hash=?, active=1 WHERE username=?",
+                          (admin_name, hash_pw(admin_password), admin_username))
+                c.execute("DELETE FROM auth_sessions WHERE user_id=?", (existing["id"],))
+            else:
+                c.execute("INSERT INTO users(username,full_name,role,password_hash,active) VALUES(?,?, 'admin', ?, 1)",
+                          (admin_username, admin_name, hash_pw(admin_password)))
         c.commit()
 
 def user_from_token(handler):
