@@ -1,0 +1,1188 @@
+"""
+YaSchool 22.0 — русскоязычная электронная школа с интегрированными переносами уроков с тёмной темой и управлением событиями.
+Python 3.9+, стандартная библиотека.
+Запуск: python app.py
+Открыть: http://127.0.0.1:8000
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+import sqlite3, json, hashlib, secrets, hmac, re
+from pathlib import Path
+from datetime import date, datetime
+import io, tempfile
+
+HOST, PORT = "127.0.0.1", 8000
+DB = Path(__file__).with_name("yaschool.db")
+SESSIONS = {}
+
+class ClosingConnection(sqlite3.Connection):
+    """Close SQLite connections after a `with conn()` block."""
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
+def conn():
+    c = sqlite3.connect(DB, factory=ClosingConnection)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    return c
+
+def hash_pw(password, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
+    return salt.hex()+":"+digest.hex()
+
+def check_pw(password, stored):
+    try:
+        salt, expected = stored.split(":", 1)
+        got = hash_pw(password, bytes.fromhex(salt)).split(":", 1)[1]
+        return hmac.compare_digest(got, expected)
+    except Exception:
+        return False
+
+def audit(c, actor, action, details):
+    c.execute("INSERT INTO audit_log(actor_id,action,details,created_at) VALUES(?,?,?,?)",
+              (actor, action, details, datetime.now().isoformat(timespec="seconds")))
+
+def init_db():
+    with conn() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS classes(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+        CREATE TABLE IF NOT EXISTS users(
+          id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, full_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('student','teacher','admin','parent')),
+          class_id INTEGER REFERENCES classes(id), password_hash TEXT NOT NULL, active INTEGER DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS subjects(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+        CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+        CREATE TABLE IF NOT EXISTS teacher_subjects(
+          teacher_id INTEGER NOT NULL REFERENCES users(id), subject_id INTEGER NOT NULL REFERENCES subjects(id),
+          PRIMARY KEY(teacher_id,subject_id)
+        );
+        CREATE TABLE IF NOT EXISTS lessons(
+          id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL REFERENCES classes(id),
+          subject_id INTEGER NOT NULL REFERENCES subjects(id), teacher_id INTEGER NOT NULL REFERENCES users(id),
+          room_id INTEGER REFERENCES rooms(id), weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 4),
+          lesson_no INTEGER NOT NULL CHECK(lesson_no BETWEEN 1 AND 10),
+          start_time TEXT NOT NULL, end_time TEXT NOT NULL, UNIQUE(class_id,weekday,lesson_no)
+        );
+        CREATE TABLE IF NOT EXISTS absence_requests(
+          id INTEGER PRIMARY KEY, teacher_id INTEGER NOT NULL REFERENCES users(id),
+          absence_date TEXT NOT NULL, lesson_ids TEXT NOT NULL, note TEXT DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+          created_at TEXT NOT NULL, reviewed_by INTEGER REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS substitutions(
+          id INTEGER PRIMARY KEY, absence_request_id INTEGER NOT NULL REFERENCES absence_requests(id),
+          lesson_id INTEGER NOT NULL REFERENCES lessons(id), substitute_teacher_id INTEGER NOT NULL REFERENCES users(id),
+          status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN ('proposed','approved')),
+          created_at TEXT NOT NULL, approved_by INTEGER REFERENCES users(id),
+          UNIQUE(lesson_id, absence_request_id)
+        );
+        CREATE TABLE IF NOT EXISTS lesson_substitutions(
+          id INTEGER PRIMARY KEY, lesson_id INTEGER NOT NULL REFERENCES lessons(id),
+          substitution_date TEXT NOT NULL, substitute_teacher_id INTEGER NOT NULL REFERENCES users(id),
+          approved_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+          UNIQUE(lesson_id,substitution_date));
+        CREATE TABLE IF NOT EXISTS attendance(
+          id INTEGER PRIMARY KEY, lesson_id INTEGER NOT NULL REFERENCES lessons(id),
+          student_id INTEGER NOT NULL REFERENCES users(id), attendance_date TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('present','absent','late','excused')),
+          minutes_late INTEGER NOT NULL DEFAULT 0, note TEXT DEFAULT '',
+          marked_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+          UNIQUE(lesson_id,student_id,attendance_date));
+        CREATE TABLE IF NOT EXISTS notifications(
+          id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+          title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, is_read INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS audit_log(
+          id INTEGER PRIMARY KEY, actor_id INTEGER REFERENCES users(id), action TEXT NOT NULL,
+          details TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS direct_messages(
+          id INTEGER PRIMARY KEY, sender_id INTEGER NOT NULL REFERENCES users(id),
+          recipient_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL,
+          created_at TEXT NOT NULL, is_read INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS announcements(
+          id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL REFERENCES users(id),
+          title TEXT NOT NULL, body TEXT NOT NULL, audience TEXT NOT NULL DEFAULT 'all',
+          created_at TEXT NOT NULL, active INTEGER DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS parent_links(
+          parent_id INTEGER NOT NULL REFERENCES users(id), student_id INTEGER NOT NULL REFERENCES users(id),
+          PRIMARY KEY(parent_id,student_id)
+        );
+        CREATE TABLE IF NOT EXISTS grades(
+          id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id),
+          teacher_id INTEGER NOT NULL REFERENCES users(id), subject_id INTEGER NOT NULL REFERENCES subjects(id),
+          grade INTEGER NOT NULL CHECK(grade BETWEEN 1 AND 5), comment TEXT DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS term_grades(
+          id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id),
+          subject_id INTEGER NOT NULL REFERENCES subjects(id),
+          period TEXT NOT NULL CHECK(period IN ('1 четверть','2 четверть','3 четверть','4 четверть','год')),
+          school_year TEXT NOT NULL, final_grade INTEGER NOT NULL CHECK(final_grade BETWEEN 1 AND 5),
+          comment TEXT DEFAULT '', created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+          UNIQUE(student_id,subject_id,period,school_year));
+        CREATE TABLE IF NOT EXISTS homework(
+          id INTEGER PRIMARY KEY, teacher_id INTEGER NOT NULL REFERENCES users(id),
+          class_id INTEGER NOT NULL REFERENCES classes(id), subject_id INTEGER NOT NULL REFERENCES subjects(id),
+          title TEXT NOT NULL, description TEXT NOT NULL, due_date TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS homework_submissions(
+          id INTEGER PRIMARY KEY, homework_id INTEGER NOT NULL REFERENCES homework(id),
+          student_id INTEGER NOT NULL REFERENCES users(id), answer TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','reviewed','returned')),
+          teacher_comment TEXT DEFAULT '', submitted_at TEXT NOT NULL, reviewed_at TEXT,
+          UNIQUE(homework_id,student_id)
+        );
+        CREATE TABLE IF NOT EXISTS assessments(
+          id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL REFERENCES users(id),
+          class_id INTEGER NOT NULL REFERENCES classes(id), subject_id INTEGER NOT NULL REFERENCES subjects(id),
+          title TEXT NOT NULL, description TEXT DEFAULT '', questions_json TEXT NOT NULL,
+          due_at TEXT DEFAULT '', max_attempts INTEGER NOT NULL DEFAULT 1 CHECK(max_attempts BETWEEN 1 AND 5),
+          active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS assessment_attempts(
+          id INTEGER PRIMARY KEY, assessment_id INTEGER NOT NULL REFERENCES assessments(id),
+          student_id INTEGER NOT NULL REFERENCES users(id), attempt_no INTEGER NOT NULL,
+          answers_json TEXT NOT NULL, score INTEGER NOT NULL DEFAULT 0,
+          total INTEGER NOT NULL DEFAULT 0, submitted_at TEXT NOT NULL,
+          UNIQUE(assessment_id,student_id,attempt_no)
+        );
+        CREATE INDEX IF NOT EXISTS idx_assessments_class_due ON assessments(class_id,active,due_at);
+        CREATE INDEX IF NOT EXISTS idx_assessment_attempts_student ON assessment_attempts(student_id,assessment_id);
+        CREATE TABLE IF NOT EXISTS school_events(
+          id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL REFERENCES users(id),
+          title TEXT NOT NULL, description TEXT DEFAULT '', event_date TEXT NOT NULL,
+          event_type TEXT NOT NULL DEFAULT 'event', audience TEXT NOT NULL DEFAULT 'all',
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS lesson_date_changes(
+          id INTEGER PRIMARY KEY, lesson_id INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+          original_date TEXT NOT NULL, new_date TEXT NOT NULL, note TEXT DEFAULT '',
+          changed_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+          UNIQUE(lesson_id,original_date));
+        CREATE INDEX IF NOT EXISTS idx_lesson_date_changes_new_date ON lesson_date_changes(new_date);
+        CREATE TABLE IF NOT EXISTS learning_materials(
+          id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL REFERENCES users(id),
+          class_id INTEGER NOT NULL REFERENCES classes(id), subject_id INTEGER NOT NULL REFERENCES subjects(id),
+          title TEXT NOT NULL, description TEXT DEFAULT '', resource_url TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        """)
+        c.execute("INSERT OR IGNORE INTO classes(name) VALUES('9А')")
+        cid = c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
+        users = [
+          ("student1","Александр Иванов","student",cid,"school123"),
+          ("student2","Мария Смирнова","student",cid,"school123"),
+          ("teacher1","Ирина Орлова","teacher",None,"school123"),
+          ("teacher2","Николай Белов","teacher",None,"school123"),
+          ("teacher3","Анна Кузнецова","teacher",None,"school123"),
+          ("admin1","Елена Смирнова","admin",None,"school123"),
+          ("parent1","Родитель Александра","parent",None,"school123")]
+        for u in users:
+            c.execute("INSERT OR IGNORE INTO users(username,full_name,role,class_id,password_hash) VALUES(?,?,?,?,?)",
+                      (u[0],u[1],u[2],u[3],hash_pw(u[4])))
+        ids={r["username"]:r["id"] for r in c.execute("SELECT id,username FROM users")}
+        for s in ["Математика","Русский язык","История","Английский язык","Физика"]:
+            c.execute("INSERT OR IGNORE INTO subjects(name) VALUES(?)",(s,))
+        for r in ["108","214","305","401"]:
+            c.execute("INSERT OR IGNORE INTO rooms(name) VALUES(?)",(r,))
+        subs={r["name"]:r["id"] for r in c.execute("SELECT * FROM subjects")}
+        rooms={r["name"]:r["id"] for r in c.execute("SELECT * FROM rooms")}
+        # Педагогические квалификации для демо-алгоритма.
+        for teacher, subjects in {
+          "teacher1":["Математика","Английский язык"],
+          "teacher2":["Русский язык","История","Физика"],
+          "teacher3":["Математика","История"]
+        }.items():
+            for s in subjects:
+                c.execute("INSERT OR IGNORE INTO teacher_subjects VALUES(?,?)",(ids[teacher],subs[s]))
+        if c.execute("SELECT COUNT(*) FROM lessons").fetchone()[0]==0:
+            demo=[
+              (0,1,"Математика","teacher1","214","08:30","09:15"),
+              (0,2,"Русский язык","teacher2","108","09:25","10:10"),
+              (0,3,"История","teacher2","305","10:30","11:15"),
+              (1,1,"Английский язык","teacher1","214","08:30","09:15"),
+              (1,2,"Физика","teacher2","401","09:25","10:10"),
+              (2,1,"Математика","teacher1","214","08:30","09:15"),
+              (2,2,"История","teacher2","305","09:25","10:10"),
+              (3,1,"Русский язык","teacher2","108","08:30","09:15"),
+              (3,2,"Физика","teacher2","401","09:25","10:10"),
+              (4,1,"Английский язык","teacher1","214","08:30","09:15")]
+            for wd,no,s,t,r,st,en in demo:
+                c.execute("""INSERT OR IGNORE INTO lessons(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start_time,end_time)
+                VALUES(?,?,?,?,?,?,?,?)""",(cid,subs[s],ids[t],rooms[r],wd,no,st,en))
+        # Демо-связь родителя с ребёнком.
+        c.execute("INSERT OR IGNORE INTO parent_links(parent_id,student_id) VALUES(?,?)",(ids["parent1"],ids["student1"]))
+        if c.execute("SELECT COUNT(*) FROM announcements").fetchone()[0] == 0:
+            admin_id = ids["admin1"]
+            c.execute("INSERT INTO announcements(author_id,title,body,audience,created_at) VALUES(?,?,?,?,?)",
+                      (admin_id,"Добро пожаловать в YaSchool","Это демонстрационное школьное объявление. Здесь администрация публикует важные новости.","all",datetime.now().isoformat(timespec="seconds")))
+        if c.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0:
+            for username, subject, value, teacher in [
+                ("student1","Математика",5,"teacher1"),("student1","Русский язык",4,"teacher2"),
+                ("student2","История",5,"teacher2"),("student2","Английский язык",4,"teacher1")]:
+                sid=c.execute("SELECT id FROM users WHERE username=?",(username,)).fetchone()[0]
+                subid=c.execute("SELECT id FROM subjects WHERE name=?",(subject,)).fetchone()[0]
+                tid=c.execute("SELECT id FROM users WHERE username=?",(teacher,)).fetchone()[0]
+                c.execute("INSERT INTO grades(student_id,teacher_id,subject_id,grade,comment,created_at) VALUES(?,?,?,?,?,?)",
+                          (sid,tid,subid,value,"Демонстрационная оценка",datetime.now().isoformat(timespec="seconds")))
+        if c.execute("SELECT COUNT(*) FROM homework").fetchone()[0] == 0:
+            tid=ids["teacher1"]; subid=subs["Математика"]
+            c.execute("INSERT INTO homework(teacher_id,class_id,subject_id,title,description,due_date,created_at) VALUES(?,?,?,?,?,?,?)",
+                      (tid,cid,subid,"Повторение темы","Решить задания из учебника (демо-задание).","2027-01-15",datetime.now().isoformat(timespec="seconds")))
+        if c.execute("SELECT COUNT(*) FROM school_events").fetchone()[0] == 0:
+            c.execute("INSERT INTO school_events(author_id,title,description,event_date,event_type,audience,created_at) VALUES(?,?,?,?,?,?,?)",
+                      (ids["admin1"],"Школьный день открытых дверей","Демонстрационное событие календаря.","2027-02-10","event","all",datetime.now().isoformat(timespec="seconds")))
+        c.commit()
+
+def user_from_token(handler):
+    token=handler.headers.get("Authorization","").removeprefix("Bearer ").strip()
+    uid=SESSIONS.get(token)
+    if not uid:return None
+    with conn() as c:
+        r=c.execute("SELECT id,username,full_name,role,class_id FROM users WHERE id=? AND active=1",(uid,)).fetchone()
+        return dict(r) if r else None
+
+PAGE = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YaSchool 22.0</title><style>
+:root{color-scheme:light;--page:#f3f6fb;--surface:#fff;--text:#19263c;--muted:#718096;--border:#e4eaf3;--input:#fff;--soft:#f6f8ff;--button-soft:#eaf0ff;--button-soft-text:#315fd2;--table-line:#edf1f6;--notice:#f1f5ff;--notice-text:#52658c;--tag:#fff4dc;--tag-text:#96630c;--danger:#fff0f1;--danger-text:#bf4b58;--shadow:#263b5c0b}
+.calendar-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0}.calendar-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:10px 0 18px}.calendar-day{min-height:62px;border:1px solid var(--border);border-radius:8px;padding:6px;background:var(--soft);font-size:12px}.calendar-day b{display:block}.calendar-day.today{outline:2px solid #5688ff}.calendar-day.has-event{background:var(--notice);border-color:#7297ed}.calendar-weekday{font-weight:700;text-align:center;color:var(--muted);font-size:11px;padding:4px 0}.calendar-day button{padding:2px 5px;font-size:10px;margin-top:3px}.calendar-day.empty{visibility:hidden}@media(max-width:600px){.calendar-day{min-height:48px;padding:4px;font-size:11px}.calendar-day .day-label{display:none}.calendar-head button{font-size:11px;padding:7px}}
+:root[data-theme="dark"]{color-scheme:dark;--page:#101722;--surface:#192433;--text:#e7edf7;--muted:#a3b1c5;--border:#2c3b50;--input:#111c2a;--soft:#202e41;--button-soft:#263a58;--button-soft-text:#c2d5ff;--table-line:#2b394c;--notice:#202f46;--notice-text:#c0d0e8;--tag:#493b20;--tag-text:#ffda8b;--danger:#482a32;--danger-text:#ffb8c2;--shadow:#0005}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px system-ui,Arial;transition:background .18s,color .18s}header{background:var(--surface);border-bottom:1px solid var(--border);padding:15px 5%;display:flex;justify-content:space-between;align-items:center;gap:12px}.brand{font-size:22px;font-weight:850;color:#5688ff}.wrap{max-width:1100px;margin:25px auto;padding:0 16px}.card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:19px;margin-bottom:15px;box-shadow:0 8px 24px var(--shadow)}h1{font-size:25px;margin:0 0 5px}h2{font-size:18px;margin:0 0 12px}.muted{color:var(--muted);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.stat{background:var(--soft);padding:14px;border-radius:12px}.stat b{display:block;font-size:25px}input,select,textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:9px;margin:5px 0 12px;font:inherit;background:var(--input);color:var(--text)}button{border:0;border-radius:9px;background:#356df3;color:#fff;padding:9px 13px;font-weight:700;cursor:pointer;margin:2px}button.alt{background:var(--button-soft);color:var(--button-soft-text)}button.red{background:var(--danger);color:var(--danger-text)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #6794ff;outline-offset:2px}.tabs{display:flex;gap:6px;overflow:auto;margin-top:15px}.tabs button{white-space:nowrap}.tabs .on{background:#315fc4;color:#fff}table{width:100%;border-collapse:collapse;min-width:650px}td,th{text-align:left;padding:10px;border-bottom:1px solid var(--table-line);font-size:13px}.scroll{overflow:auto}.hidden{display:none}.tag{background:var(--tag);color:var(--tag-text);border-radius:20px;padding:4px 8px;font-size:11px}.notice{background:var(--notice);padding:11px;border-radius:10px;color:var(--notice-text);font-size:12px;margin:10px 0}.candidate{padding:12px;border:1px solid var(--border);border-radius:11px;margin:8px 0}.ok{color:#36b879}hr{border:0;border-top:1px solid var(--border)}@media(max-width:600px){header{padding:13px 16px}.wrap{margin:16px auto}.card{padding:14px}}
+</style></head><body><header><div class="brand">◈ YaSchool</div><div style="display:flex;align-items:center;gap:10px"><div class="muted" id="userlabel">Школьная платформа · 19.0</div><button class="alt" id="themeToggle" type="button" onclick="toggleTheme()" aria-label="Включить тёмный режим" title="Переключить оформление">Тёмный режим</button></div></header>
+<div class="wrap"><section id="login" class="card" style="max-width:430px;margin:55px auto"><h1>Вход в YaSchool</h1><p class="muted">Управление заменами учителей</p><label>Логин</label><input id="username" value="admin1"><label>Пароль</label><input id="password" type="password" value="school123"><button onclick="login()">Войти</button><p class="muted" id="err">Демо-пароль: school123</p></section>
+<section id="app" class="hidden"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h1 id="hello">YaSchool</h1><div id="role" class="muted"></div></div><button class="alt" onclick="logout()">Выйти</button></div><div class="tabs"><button class="on" data-tab="schedule">Расписание</button><button class="alt" data-tab="progress">Мой прогресс</button><button class="alt" data-tab="absence">Отсутствие учителя</button><button class="alt" data-tab="requests">Заявки и замены</button><button class="alt" data-tab="notifications">Уведомления</button><button class="alt" data-tab="messages">Сообщения</button><button class="alt" data-tab="announcements">Объявления</button><button class="alt" data-tab="diary">Дневник</button><button class="alt" data-tab="assessments">Тестирование</button><button class="alt" data-tab="calendar">Календарь</button><button class="alt" data-tab="materials">Материалы</button><button class="alt" data-tab="attendance">Посещаемость</button><button class="alt" data-tab="reports">Отчёты</button><button class="alt" data-tab="finals">Итоговые оценки</button><button class="alt" data-tab="adminpanel">Управление школой</button><button class="alt" data-tab="settings">Мой профиль</button></div></div>
+<div id="schedule" class="tab"><div class="card"><h2>Расписание 9А</h2><div class="scroll" id="timetable"></div></div></div>
+<div id="progress" class="tab hidden"><div class="card"><h2>Учебный прогресс</h2><p class="muted">Сводка оценок, посещаемости, домашних заданий и тестирования.</p><div id="progressChildPicker" class="hidden"><label>Ученик</label><select id="progressChild"></select></div><div id="progressData">Загрузка…</div></div></div><div id="absence" class="tab hidden"><div class="card"><h2>Сообщить об отсутствии</h2><p class="muted">Учитель может отметить отсутствие и выбрать уроки, которые нужно заменить.</p><div id="absenceForm"><label>Дата</label><input id="absDate" type="date"><label>Уроки</label><div id="lessonChoices">Загрузка...</div><label>Комментарий для администрации</label><textarea id="absNote" rows="2" placeholder="Например: личные обстоятельства (не указывайте лишние личные/медицинские сведения)"></textarea><button onclick="submitAbsence()">Отправить администрации</button></div><p id="absenceDenied" class="muted hidden">Форма доступна только учителям.</p></div></div>
+<div id="requests" class="tab hidden"><div class="card"><h2>Заявки и предложения замен</h2><div id="requestList"></div></div></div>
+<div id="notifications" class="tab hidden"><div class="card"><h2>Уведомления</h2><div class="row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button class="alt" onclick="loadNotifications('all')">Все</button><button class="alt" onclick="loadNotifications('unread')">Непрочитанные</button><button class="alt" onclick="markNotificationsRead()">Отметить все прочитанными</button></div><div id="noticeSummary" class="muted"></div><div id="noticeList"></div></div></div>
+<div id="settings" class="tab hidden"><div class="card"><h2>Мой профиль и безопасность</h2><div id="profileInfo" class="candidate">Загрузка профиля…</div><h3>Изменить пароль</h3><p class="muted">Используйте уникальный пароль длиной не менее 10 символов.</p><label>Текущий пароль</label><input id="currentPassword" type="password" autocomplete="current-password"><label>Новый пароль</label><input id="newPasswordSelf" type="password" autocomplete="new-password"><label>Повторите новый пароль</label><input id="repeatPasswordSelf" type="password" autocomplete="new-password"><button onclick="changeOwnPassword()">Обновить пароль</button><p id="passwordStatus" class="muted"></p></div></div>
+<div id="messages" class="tab hidden"><div class="card"><h2>Внутренние сообщения</h2><p class="muted">Общайтесь по учебным вопросам. Доступные адресаты зависят от роли.</p><label>Кому</label><select id="peer"></select><div id="messageThread" style="max-height:360px;overflow:auto"></div><label>Сообщение</label><textarea id="messageBody" rows="3" maxlength="2000" placeholder="Введите сообщение"></textarea><button onclick="sendMessage()">Отправить</button></div></div>
+<div id="announcements" class="tab hidden"><div class="card"><h2>Школьные объявления</h2><div id="announcementList"></div><div id="announcementComposer" class="hidden"><hr><h3>Опубликовать объявление</h3><label>Заголовок</label><input id="annTitle" maxlength="120"><label>Текст</label><textarea id="annBody" rows="3" maxlength="5000"></textarea><label>Аудитория</label><select id="annAudience"><option value="all">Все пользователи</option><option value="student">Ученики</option><option value="parent">Родители</option><option value="teacher">Учителя</option></select><button onclick="publishAnnouncement()">Опубликовать</button></div></div></div>
+<div id="diary" class="tab hidden"><div class="card"><h2>Электронный дневник</h2><div id="childPicker" class="hidden"><label>Ребёнок</label><select id="childSelect"></select></div><div id="academicData"></div><div id="homeworkData"></div><div id="submissionPanel" class="candidate"><h3>Сдача домашних заданий</h3><div id="submissionList"></div><div id="submissionComposer" class="hidden"><label>Задание</label><select id="submissionHomework"></select><label>Ответ ученика</label><textarea id="submissionAnswer" rows="4" maxlength="5000" placeholder="Напишите ответ или кратко опишите выполненную работу"></textarea><button onclick="submitHomework()">Отправить на проверку</button></div><div id="reviewComposer" class="hidden"><hr><h3>Проверка работ</h3><div id="reviewList"></div></div></div><div id="gradeComposer" class="hidden"><hr><h3>Выставить оценку</h3><label>Ученик</label><select id="gradeStudent"></select><label>Предмет</label><select id="gradeSubject"></select><label>Оценка</label><select id="gradeValue"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select><label>Комментарий</label><input id="gradeComment" maxlength="250"><button onclick="saveGrade()">Сохранить оценку</button></div><div id="homeworkComposer" class="hidden"><hr><h3>Добавить домашнее задание</h3><label>Предмет</label><select id="hwSubject"></select><label>Название</label><input id="hwTitle" maxlength="120"><label>Описание</label><textarea id="hwDescription" maxlength="2000"></textarea><label>Срок сдачи</label><input id="hwDue" type="date"><button onclick="saveHomework()">Опубликовать задание</button></div></div></div>
+<div id="assessments" class="tab hidden"><div class="card"><h2>Онлайн-тестирование</h2><p class="muted">Тесты для класса, автоматическая проверка вариантов ответа и ограничение числа попыток.</p><div id="assessmentList"></div><div id="assessmentComposer" class="candidate hidden"><h3>Создать тест</h3><div class="grid"><div><label>Название</label><input id="assessmentTitle" maxlength="120" placeholder="Например, Дроби и проценты"></div><div><label>Класс (внутренний номер)</label><input id="assessmentClass" type="number" min="1" value="1"></div><div><label>Предмет</label><select id="assessmentSubject"></select></div><div><label>Количество попыток</label><select id="assessmentAttempts"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div></div><label>Описание</label><textarea id="assessmentDescription" maxlength="1000"></textarea><label>Срок (необязательно, формат ГГГГ-ММ-ДДTЧЧ:ММ)</label><input id="assessmentDue" placeholder="2027-01-15T18:00"><label>Вопросы в формате JSON</label><textarea id="assessmentQuestions" rows="9">[{"text":"Сколько будет 2 + 2?","options":["3","4","5"],"correct_index":1},{"text":"Сколько будет 5 × 3?","options":["8","15","20"],"correct_index":1}]</textarea><button onclick="createAssessment()">Опубликовать тест</button></div><div id="assessmentAnalytics" class="candidate hidden"></div></div></div>
+<div id="calendar" class="tab hidden"><div class="card"><h2>Календарь школы</h2><div class="calendar-head"><button class="alt" onclick="shiftCalendarMonth(-1)">← Предыдущий</button><b id="calendarMonthTitle">Месяц</b><button class="alt" onclick="shiftCalendarMonth(1)">Следующий →</button></div><div id="calendarMonthGrid" class="calendar-month"></div><div class="grid"><div><label>Показать события</label><select id="eventFilter" onchange="loadCalendar()"><option value="all">Все события</option><option value="exam">Контрольные и экзамены</option><option value="event">Мероприятия</option><option value="holiday">Каникулы и выходные</option></select></div><div><label>Начиная с даты</label><input id="eventFrom" type="date" onchange="loadCalendar()"></div></div><div id="eventList"></div><hr><h3>Переносы уроков</h3><div id="lessonChangeList"></div><div id="lessonChangeComposer" class="hidden"><h3>Оформить перенос урока</h3><label>Урок</label><select id="changeLesson"></select><div class="grid"><div><label>Исходная дата</label><input id="changeOldDate" type="date"></div><div><label>Новая дата</label><input id="changeNewDate" type="date"></div></div><label>Причина или пояснение</label><input id="changeNote" maxlength="250" placeholder="Например: перенос из-за школьного мероприятия"><button onclick="saveLessonChange()">Сохранить перенос и уведомить участников</button><div id="changeStatus" class="muted"></div></div><div id="eventComposer" class="hidden"><hr><h3 id="eventComposerTitle">Добавить событие</h3><input id="eventId" type="hidden"><label>Название</label><input id="eventTitle" maxlength="120"><label>Описание</label><textarea id="eventDescription" maxlength="1500"></textarea><label>Дата</label><input id="eventDate" type="date"><label>Тип</label><select id="eventType"><option value="event">Мероприятие</option><option value="exam">Экзамен / контрольная</option><option value="holiday">Каникулы / выходной</option></select><button id="eventSaveButton" onclick="saveEvent()">Добавить в календарь</button> <button class="alt" id="eventCancelButton" onclick="cancelEventEdit()" style="display:none">Отменить редактирование</button></div></div></div>
+<div id="attendance" class="tab hidden"><div class="card"><h2>Посещаемость</h2><label>Дата</label><input id="attDate" type="date"><label>Урок</label><select id="attLesson"></select><div id="attRows"></div><div id="attEditor" class="hidden"><hr><h3>Отметить ученика</h3><label>Ученик</label><select id="attStudent"></select><label>Статус</label><select id="attStatus"><option value="present">Присутствует</option><option value="absent">Отсутствует</option><option value="late">Опоздал</option><option value="excused">Уважительная причина</option></select><label>Минут опоздания</label><input id="attMinutes" type="number" min="0" max="300" value="0"><label>Комментарий</label><input id="attNote" maxlength="250"><button onclick="saveAttendance()">Сохранить отметку</button></div><p class="muted">Записи доступны только в пределах прав вашей роли.</p></div></div><div id="reports" class="tab hidden"><div class="card"><h2>Сводные отчёты</h2><div id="reportData"></div><button onclick="loadReports()">Обновить</button> <button class="alt" onclick="downloadReport('xlsx')">Скачать Excel</button> <button class="alt" onclick="downloadReport('pdf')">Скачать PDF</button><p class="muted">Сводка не заменяет официальную итоговую аттестацию.</p></div></div><div id="finals" class="tab hidden"><div class="card"><h2>Четвертные и годовые оценки</h2><div id="finalGradeList"></div><div id="finalGradeEditor" class="hidden"><hr><h3>Выставить итоговую оценку</h3><label>Ученик</label><select id="finalStudent"></select><label>Предмет</label><select id="finalSubject"></select><label>Период</label><select id="finalPeriod"><option>1 четверть</option><option>2 четверть</option><option>3 четверть</option><option>4 четверть</option><option>год</option></select><label>Учебный год</label><input id="finalYear" value="2026/2027" maxlength="9"><label>Оценка</label><select id="finalValue"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select><label>Комментарий</label><input id="finalComment" maxlength="250"><button onclick="saveFinalGrade()">Сохранить итог</button></div><p class="muted">Итоги в демонстрационной системе не заменяют официальные документы школы.</p></div></div><div id="materials" class="tab hidden"><div class="card"><h2>Учебные материалы</h2><div id="materialList"></div><div id="materialComposer" class="hidden"><hr><h3>Добавить ссылку на материал</h3><label>Предмет</label><select id="matSubject"></select><label>Название</label><input id="matTitle" maxlength="120"><label>Описание</label><input id="matDescription" maxlength="500"><label>Ссылка на ресурс (https://)</label><input id="matUrl" type="url" placeholder="https://..."><button onclick="saveMaterial()">Добавить материал</button></div></div></div>
+</section></div>
+<div id="adminpanel" class="tab hidden"><div class="card"><h2>Управление школой</h2><p class="muted">Создание классов и учётных записей, назначение учеников в классы, просмотр статуса профилей. Доступно только администрации.</p><div id="adminDenied" class="muted hidden">Раздел доступен только администрации.</div><div id="adminTools" class="hidden"><h3>Конструктор расписания</h3><p class="muted">Создавайте уроки. Система проверяет пересечения по классу, учителю и кабинету.</p><div class="grid"><div><label>Класс</label><select id="ttClass"></select></div><div><label>Предмет</label><select id="ttSubject"></select></div><div><label>Учитель</label><select id="ttTeacher"></select></div><div><label>Кабинет</label><select id="ttRoom"></select></div><div><label>День недели</label><select id="ttWeekday"><option value="0">Понедельник</option><option value="1">Вторник</option><option value="2">Среда</option><option value="3">Четверг</option><option value="4">Пятница</option></select></div><div><label>Номер урока</label><select id="ttLessonNo"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></div><div><label>Начало</label><input id="ttStart" type="time" value="08:30"></div><div><label>Окончание</label><input id="ttEnd" type="time" value="09:15"></div></div><button id="ttSaveButton" onclick="saveTimetableLesson()">Добавить урок</button> <button class="alt" id="ttCancelButton" onclick="cancelTimetableEdit()" style="display:none">Отменить редактирование</button><div id="ttStatus" class="muted"></div><div id="ttAdminList"></div><hr><h3>Классы</h3><div class="grid"><div><label>Название нового класса</label><input id="newClassName" maxlength="30" placeholder="Например, 10Б"><button onclick="createClass()">Создать класс</button></div><div><label>Список классов</label><div id="classList"></div></div></div><hr><h3>Новая учётная запись</h3><div class="grid"><div><label>Логин</label><input id="newUsername" maxlength="40" autocomplete="off"></div><div><label>ФИО</label><input id="newFullName" maxlength="100"></div><div><label>Роль</label><select id="newRole"><option value="student">Ученик</option><option value="teacher">Учитель</option><option value="parent">Родитель</option><option value="admin">Администрация</option></select></div><div><label>Класс (для ученика)</label><select id="newClass"></select></div><div><label>Временный пароль</label><input id="newPassword" type="password" minlength="10" autocomplete="new-password"></div></div><button onclick="createPerson()">Создать пользователя</button><hr><h3>Связи родителей и детей</h3><p class="muted">Один родитель может быть связан с несколькими учениками. Доступ к дневнику выдаётся только после назначения связи.</p><div class="grid"><div><label>Родитель</label><select id="linkParent"></select></div><div><label>Ученик</label><select id="linkStudent"></select></div></div><button onclick="addParentLink()">Связать родителя и ученика</button><div id="parentLinks"></div><hr><h3>Предметные квалификации учителей</h3><div class="grid"><div><label>Учитель</label><select id="qualTeacher"></select></div><div><label>Предмет</label><select id="qualSubject"></select></div></div><button onclick="addQualification()">Назначить предмет</button><div id="qualificationList"></div><hr><h3>Пользователи и профили</h3><label>Фильтр по роли</label><select id="peopleFilter" onchange="loadAdmin()"><option value="all">Все роли</option><option value="student">Ученики</option><option value="teacher">Учителя</option><option value="parent">Родители</option><option value="admin">Администрация</option></select><div id="adminPeople"></div><hr><h3>Журнал аудита</h3><p class="muted">Последние административные и системные действия. Пароли и содержимое личных сообщений в журнал не записываются.</p><div class="grid"><div><label>Поиск по действию или деталям</label><input id="auditFilter" maxlength="80" placeholder="Например: user_created" oninput="renderAudit()"></div><div><label>Количество записей</label><select id="auditLimit" onchange="loadAdminAudit()"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select></div></div><div id="auditList"></div><hr><h3>Резервная копия базы</h3><p class="muted">Скачайте копию базы данных SQLite. Храните файл в безопасном месте: он содержит учебные и учётные данные демонстрационной системы.</p><button class="alt" onclick="downloadBackup()">Скачать резервную копию</button><div id="backupStatus" class="muted"></div></div></div></div>
+<script>
+function applyTheme(theme){const dark=theme==='dark';document.documentElement.dataset.theme=dark?'dark':'light';const b=document.getElementById('themeToggle');if(b){b.textContent=dark?'Светлый режим':'Тёмный режим';b.setAttribute('aria-label',dark?'Включить светлый режим':'Включить тёмный режим');b.setAttribute('aria-pressed',String(dark))}try{localStorage.setItem('yaschool-theme',dark?'dark':'light')}catch(e){}}
+function toggleTheme(){applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark')}
+(function(){let t='light';try{t=localStorage.getItem('yaschool-theme')||'light'}catch(e){}document.documentElement.dataset.theme=t==='dark'?'dark':'light'})();
+let token="",me=null,auditRows=[],editingTimetableLessonId=null,calendarRows=[],timetableAdminRows=[],calendarMonth=new Date();const $=id=>document.getElementById(id);
+document.addEventListener('DOMContentLoaded',()=>applyTheme(document.documentElement.dataset.theme||'light'));
+async function api(path,method="GET",body=null){let r=await fetch(path,{method,headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:body?JSON.stringify(body):null});let d=await r.json();if(!r.ok)throw Error(d.error||"Ошибка");return d}
+async function login(){try{let d=await api("/api/login","POST",{username:$("username").value,password:$("password").value});token=d.token;me=d.user;$("login").classList.add("hidden");$("app").classList.remove("hidden");$("userlabel").textContent=me.full_name;$("hello").textContent="Здравствуйте, "+me.full_name;$("role").textContent="Роль: "+({student:"ученик",teacher:"учитель",admin:"администрация",parent:"родитель"}[me.role]);$("absenceForm").classList.toggle("hidden",me.role!=="teacher");$("absenceDenied").classList.toggle("hidden",me.role==="teacher");await refresh()}catch(e){$("err").textContent=e.message}}
+async function logout(){try{await api("/api/logout","POST",{})}catch(e){}token="";me=null;$("app").classList.add("hidden");$("login").classList.remove("hidden")}
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.add("hidden"));$(b.dataset.tab).classList.remove("hidden");document.querySelectorAll("[data-tab]").forEach(x=>{x.classList.remove("on");x.classList.add("alt")});b.classList.add("on");b.classList.remove("alt");if(b.dataset.tab==="adminpanel")loadAdmin();if(b.dataset.tab==="assessments")loadAssessments()});
+async function refresh(){await loadLessons();await loadProgress();await loadRequests();await loadNotifications();await loadPeople();await loadAnnouncements();await loadAcademic();await loadCalendar();await loadMaterials();if(["teacher","admin"].includes(me.role))await loadReports();await loadFinalGrades();await loadAssessments()}
+async function loadProgress(studentId=null){try{let picker=$('progressChildPicker');if(['teacher','admin'].includes(me.role)&&!studentId){picker.classList.remove('hidden');let people=me.role==='admin'?await api('/api/admin/people'):await api('/api/people');let rows=people.rows.filter(x=>x.role==='student'||x.role_label==='ученик');$('progressChild').innerHTML=rows.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join('');if(!rows.length){$('progressData').textContent='Нет доступных учеников.';return}$('progressChild').onchange=()=>loadProgress(+$('progressChild').value);studentId=+$('progressChild').value}else if(me.role==='parent'){picker.classList.remove('hidden')}let q=studentId?'?student_id='+studentId:'';let d=await api('/api/progress'+q);if(me.role==='parent'){$('progressChild').innerHTML=(d.children||[]).map(x=>`<option value="${x.id}" ${d.student&&x.id===d.student.id?'selected':''}>${escapeHtml(x.full_name)}</option>`).join('');$('progressChild').onchange=()=>loadProgress(+$('progressChild').value)}if(!d.student){$('progressData').textContent='Нет связанных учеников. Обратитесь к администрации школы, чтобы связать родительский аккаунт с ребёнком.';return}let g=d.grades.map(x=>`<div class="candidate"><b>${escapeHtml(x.subject)}</b> · средний балл: <b>${x.average??'—'}</b> · оценок: ${x.count}</div>`).join('');let a=d.attendance,h=d.homework,t=d.tests;let trend=d.grade_trend||[];let bars=trend.length?`<div class="candidate"><div style="display:flex;align-items:end;gap:8px;height:130px;padding:8px 0;border-bottom:1px solid var(--border)">${trend.map(x=>`<div title="${escapeHtml(x.month)}: ${x.average} (${x.count} оценок)" style="flex:1;min-width:0;height:${Math.max(4,Number(x.average||0)*20)}%;background:var(--accent);border-radius:5px 5px 0 0"></div>`).join('')}</div><div style="display:flex;gap:8px">${trend.map(x=>`<span class="muted" style="flex:1;text-align:center;font-size:11px">${escapeHtml(x.month.slice(5))}</span>`).join('')}</div>${trend.map(x=>`<p class="muted">${escapeHtml(x.month)}: <b>${x.average}</b> · ${x.count} оценок</p>`).join('')}</div>`:'<p class="muted">Для динамики пока недостаточно оценок с датами.</p>';let terms=Object.entries(d.term_comparison||{}).map(([subject,items])=>{let name=(d.grades.find(x=>String(x.subject_id)===subject)||{}).subject||'Предмет';return `<div class="candidate"><b>${escapeHtml(name)}</b><p>${items.map(x=>escapeHtml(x.school_year+' · '+x.period+': '+x.grade)).join(' | ')}</p></div>`}).join('');$('progressData').innerHTML=`<h3>${escapeHtml(d.student.full_name)}</h3><div class="grid"><div class="stat"><b>${d.overall_average??'—'}</b>Средний балл</div><div class="stat"><b>${a.present}</b>Присутствий</div><div class="stat"><b>${a.absent}</b>Пропусков</div><div class="stat"><b>${h.reviewed}/${h.total}</b>Работ проверено</div><div class="stat"><b>${t.completed}</b>Тестов пройдено</div><div class="stat"><b>${t.average_percent??'—'}%</b>Средний результат тестов</div></div><h3>По предметам</h3>${g||'<p class="muted">Оценок пока нет.</p>'}<h3>Динамика среднего балла (до 12 месяцев)</h3>${bars}<h3>Итоговые оценки по четвертям</h3>${terms||'<p class="muted">Итоговые оценки пока не выставлены.</p>'}<h3>Домашние задания</h3><p class="muted">Сдано: ${h.submitted} · На проверке: ${h.pending} · Возвращено: ${h.returned}</p>`}catch(e){$('progressData').textContent=e.message}}
+async function loadLessons(){let chosen=$("attDate").value||new Date().toISOString().slice(0,10);let d=await api("/api/lessons?date="+chosen);let days=["Понедельник","Вторник","Среда","Четверг","Пятница"];$("timetable").innerHTML=days.map((day,i)=>`<h3>${day}</h3><table><tr><th>№</th><th>Время</th><th>Предмет</th><th>Учитель</th><th>Кабинет</th><th>Статус</th></tr>${d.rows.filter(x=>x.weekday===i).map(x=>`<tr><td>${x.lesson_no}</td><td>${x.start_time}–${x.end_time}</td><td>${x.subject}</td><td>${x.teacher}</td><td>${x.room||"—"}</td><td>${x.substitute?`<span class="tag">Замена: ${x.substitute}</span>`:"По расписанию"}</td></tr>`).join("")}</table>`).join("");
+let mine=d.rows.filter(x=>me.role==="teacher"&&x.teacher_id===me.id);$("lessonChoices").innerHTML=mine.length?mine.map(x=>`<label style="display:block"><input type="checkbox" style="width:auto" value="${x.id}"> ${days[x.weekday]}, ${x.lesson_no}-й урок · ${x.subject}</label>`).join(""):"<span class='muted'>На выбранной неделе у вас нет уроков в демо-расписании.</span>";
+let weekday=new Date(chosen+"T12:00:00").getDay()-1;let available=d.rows.filter(x=>x.weekday===weekday&&(me.role==="admin"||(me.role==="teacher"&&(x.teacher_id===me.id||x.substitute_teacher_id===me.id))));$("attLesson").innerHTML=available.map(x=>`<option value="${x.id}">${x.lesson_no}-й урок · ${x.subject}</option>`).join("");$("attEditor").classList.toggle("hidden",!(["teacher","admin"].includes(me.role)));if(["teacher","admin"].includes(me.role)){let people=await api("/api/people");let kids=people.rows.filter(x=>x.role_label==="ученик");$("attStudent").innerHTML=kids.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join("")}await loadAttendance();
+}
+async function loadAttendance(){let day=$("attDate").value||new Date().toISOString().slice(0,10);let lid=+$('attLesson').value||0;let d=await api('/api/attendance?date='+day+(lid?'&lesson_id='+lid:''));$('attRows').innerHTML=d.rows.map(r=>`<div class="candidate">${escapeHtml(r.student)} · ${r.lesson_no}-й урок · ${escapeHtml(r.subject)} — <b>${({present:'присутствует',absent:'отсутствует',late:'опоздал',excused:'уважительная причина'})[r.status]}</b>${r.status==='late'?' ('+r.minutes_late+' мин.)':''}</div>`).join('')||'<p class="muted">Записей за выбранную дату пока нет.</p>'}
+async function saveAttendance(){try{await api('/api/attendance','POST',{lesson_id:+$('attLesson').value,student_id:+$('attStudent').value,attendance_date:$('attDate').value,status:$('attStatus').value,minutes_late:+$('attMinutes').value,note:$('attNote').value});await loadAttendance();alert('Отметка сохранена')}catch(e){alert(e.message)}}
+async function loadReports(){if(!me||!['teacher','admin'].includes(me.role)){$('reportData').innerHTML='<p class="muted">Отчёты доступны учителям и администрации.</p>';return}let d=await api('/api/reports');let a=d.grades.map(x=>`<div class="candidate">${escapeHtml(x.student)} · ${escapeHtml(x.subject)}: <b>${x.average}</b> (оценок: ${x.count})</div>`).join('');let b=d.attendance.map(x=>`<div class="candidate">${escapeHtml(x.student)} · ${{present:'присутствует',absent:'отсутствует',late:'опоздал',excused:'уважительная причина'}[x.status]}: <b>${x.count}</b></div>`).join('');$('reportData').innerHTML='<h3>Средний балл</h3>'+(a||'Нет оценок')+'<h3>Посещаемость</h3>'+(b||'Нет отметок');let z=await api('/api/analytics');$('reportData').innerHTML+='<h3>Сводка по классу</h3><div class="grid"><div class="stat"><b>'+z.students+'</b>учеников</div><div class="stat"><b>'+(z.grades.average??'—')+'</b>средний балл</div><div class="stat"><b>'+z.attendance.missed_or_late+'</b>пропусков и опозданий</div></div><h3>По предметам</h3>'+z.subjects.map(x=>'<div class="candidate">'+escapeHtml(x.subject)+' · средний балл: <b>'+(x.average??'—')+'</b> · оценок: '+x.count+'</div>').join('')}
+$('attDate').value=new Date().toISOString().slice(0,10);$('attDate').addEventListener('change',loadLessons);$('attLesson').addEventListener('change',loadAttendance);
+async function submitAbsence(){try{let ids=[...document.querySelectorAll("#lessonChoices input:checked")].map(x=>+x.value);await api("/api/absence","POST",{absence_date:$("absDate").value,lesson_ids:ids,note:$("absNote").value});$("absNote").value="";alert("Заявка отправлена администрации");await loadRequests()}catch(e){alert(e.message)}}
+async function loadRequests(){let d=await api("/api/requests");$("requestList").innerHTML=d.rows.length?d.rows.map(r=>`<div class="candidate"><b>${r.teacher}</b> · ${r.absence_date} <span class="tag">${r.status_label}</span><p class="muted">${r.lesson_summary}</p>${r.note?`<p>${r.note}</p>`:""}${r.proposals.map(p=>`<div class="candidate"><b>${p.lesson}</b> · предлагаемый заместитель: <b>${p.candidate}</b><br><span class="muted">${p.reason}</span>${me.role==="admin"&&r.status==="pending"?`<br><button onclick="approve(${r.id},${p.id})">Утвердить замену</button>`:""}${p.status==="approved"?"<span class='ok'> · Утверждена</span>":""}</div>`).join("")}${me.role==="admin"&&r.status==="pending"?`<button class="red" onclick="reject(${r.id})">Отклонить заявку</button>`:""}</div>`).join(""):"<p class='muted'>Заявок пока нет.</p>"}
+async function approve(requestId,proposalId){try{await api("/api/approve","POST",{request_id:requestId,proposal_id:proposalId});await refresh();alert("Замена утверждена только на указанную дату")}catch(e){alert(e.message)}}
+async function reject(id){try{await api("/api/reject","POST",{request_id:id});await refresh()}catch(e){alert(e.message)}}
+async function loadNotifications(filter='all'){try{let d=await api('/api/notifications'+(filter==='unread'?'?unread=1':''));$('noticeSummary').textContent='Непрочитанных: '+d.unread+' · Всего: '+d.total;$('noticeList').innerHTML=d.rows.length?d.rows.map(n=>`<div class="candidate" style="${n.is_read?'opacity:.72':'border-color:#9bb7ff'}"><b>${escapeHtml(n.title)}</b> ${n.is_read?'':'<span class="tag">Новое</span>'}<p>${escapeHtml(n.body)}</p><span class="muted">${escapeHtml(n.created_at)}</span>${n.is_read?'':`<p><button class="alt" onclick="markNotificationRead(${n.id},'${filter}')">Отметить прочитанным</button></p>`}</div>`).join(''):'<p class="muted">'+(filter==='unread'?'Непрочитанных уведомлений нет.':'Уведомлений пока нет.')+'</p>'}catch(e){$('noticeList').textContent=e.message}}
+async function markNotificationRead(id,filter='all'){try{await api('/api/notifications/read','POST',{notification_id:id});await loadNotifications(filter)}catch(e){alert(e.message)}}
+async function markNotificationsRead(){try{await api('/api/notifications/read','POST',{});await loadNotifications()}catch(e){alert(e.message)}}
+async function loadProfile(){try{let d=await api('/api/profile');$('profileInfo').innerHTML='<b>'+escapeHtml(d.full_name)+'</b><p class="muted">Логин: '+escapeHtml(d.username)+' · Роль: '+escapeHtml(d.role_label)+(d.class_name?' · Класс: '+escapeHtml(d.class_name):'')+'</p><p class="muted">Учётная запись: '+(d.active?'активна':'отключена')+'</p>'}catch(e){$('profileInfo').textContent=e.message}}
+async function changeOwnPassword(){let old=$('currentPassword').value,pw=$('newPasswordSelf').value,repeat=$('repeatPasswordSelf').value,out=$('passwordStatus');if(pw!==repeat){out.textContent='Новые пароли не совпадают.';return}try{await api('/api/profile/password','POST',{current_password:old,new_password:pw});$('currentPassword').value='';$('newPasswordSelf').value='';$('repeatPasswordSelf').value='';out.textContent='Пароль успешно изменён.'}catch(e){out.textContent=e.message}}
+async function loadPeople(){let d=await api("/api/people");$("peer").innerHTML=d.rows.map(p=>`<option value="${p.id}">${p.full_name} · ${p.role_label}</option>`).join("");if(d.rows.length)await loadThread()}
+async function loadThread(){let peer=+$("peer").value;if(!peer)return;let d=await api("/api/messages?peer_id="+peer);$("messageThread").innerHTML=d.rows.map(m=>`<div class="candidate" style="background:${m.mine?"#f1f5ff":"#f8fafc"}"><b>${m.mine?"Вы":m.sender}</b><p style="white-space:pre-wrap">${escapeHtml(m.body)}</p><span class="muted">${m.created_at}</span></div>`).join("")||"<p class='muted'>Пока нет сообщений.</p>";$("messageThread").scrollTop=$("messageThread").scrollHeight}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+$("peer").addEventListener("change",loadThread);
+async function sendMessage(){try{let body=$("messageBody").value.trim(),peer_id=+$("peer").value;if(!body)return;await api("/api/messages","POST",{peer_id,body});$("messageBody").value="";await loadThread()}catch(e){alert(e.message)}}
+async function loadAnnouncements(){let d=await api("/api/announcements");$("announcementList").innerHTML=d.rows.map(a=>`<div class="candidate"><b>${escapeHtml(a.title)}</b><p style="white-space:pre-wrap">${escapeHtml(a.body)}</p><span class="muted">${escapeHtml(a.author)} · ${a.created_at} · ${a.audience_label}</span></div>`).join("")||"<p class='muted'>Объявлений пока нет.</p>";$("announcementComposer").classList.toggle("hidden",!["admin","teacher"].includes(me.role))}
+async function publishAnnouncement(){try{await api("/api/announcements","POST",{title:$("annTitle").value,body:$("annBody").value,audience:$("annAudience").value});$("annTitle").value="";$("annBody").value="";await loadAnnouncements();alert("Объявление опубликовано")}catch(e){alert(e.message)}}
+async function loadAcademic(){let d=await api("/api/academic");$("childPicker").classList.toggle("hidden",me.role!=="parent");if(me.role==="parent"){$("childSelect").innerHTML=d.children.map(c=>`<option value="${c.id}">${escapeHtml(c.full_name)}</option>`).join("");$("childSelect").onchange=()=>loadChildAcademic(+$("childSelect").value);if(d.children.length)await loadChildAcademic(d.children[0].id)}else{renderAcademic(d)}$("gradeComposer").classList.toggle("hidden",me.role!=="teacher"&&me.role!=="admin");$("homeworkComposer").classList.toggle("hidden",me.role!=="teacher"&&me.role!=="admin");await loadSubmissions();if(me.role==="teacher"||me.role==="admin"){let p=await api("/api/people");let kids=p.rows.filter(x=>x.role_label==="ученик");$("gradeStudent").innerHTML=kids.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join("");let subjects=d.subjects||[];["gradeSubject","hwSubject","matSubject"].forEach(id=>$(id).innerHTML=subjects.map(s=>`<option value="${s.id}">${escapeHtml(s.name)}</option>`).join(""));$("materialComposer").classList.remove("hidden");$("eventComposer").classList.remove("hidden")}}
+async function loadChildAcademic(id){let d=await api("/api/academic?student_id="+id);renderAcademic(d)}
+function renderAcademic(d){$("academicData").innerHTML="<h3>Оценки</h3>"+(d.grades||[]).map(g=>`<div class="candidate"><b>${escapeHtml(g.subject)}</b> · оценка <b>${g.grade}</b><p class="muted">${escapeHtml(g.teacher)} · ${g.created_at}</p></div>`).join("")||"<p class='muted'>Оценок пока нет.</p>";$("homeworkData").innerHTML="<h3>Домашние задания</h3>"+(d.homework||[]).map(h=>`<div class="candidate"><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.description)}</p><span class="muted">${escapeHtml(h.subject)} · срок: ${h.due_date}</span></div>`).join("")||"<p class='muted'>Домашних заданий пока нет.</p>"}
+async function loadSubmissions(){try{let d=await api('/api/homework/submissions');let labels={submitted:'На проверке',reviewed:'Проверено',returned:'Нужно доработать'};$('submissionList').innerHTML=d.rows.map(x=>`<div class="candidate"><b>${escapeHtml(x.homework_title)}</b> · ${escapeHtml(x.student_name||'Вы')}<p style="white-space:pre-wrap">${escapeHtml(x.answer)}</p><span class="tag">${labels[x.status]||x.status}</span>${x.teacher_comment?`<p><b>Комментарий учителя:</b> ${escapeHtml(x.teacher_comment)}</p>`:''}<div class="muted">Отправлено: ${escapeHtml(x.submitted_at)}</div></div>`).join('')||'<p class="muted">Отправленных работ пока нет.</p>';if(me.role==='student'){$('submissionComposer').classList.remove('hidden');$('reviewComposer').classList.add('hidden');$('submissionHomework').innerHTML=d.homework.map(h=>`<option value="${h.id}">${escapeHtml(h.title)} · ${escapeHtml(h.subject)} · до ${h.due_date}</option>`).join('');$('submissionComposer').classList.toggle('hidden',!d.homework.length)}else if(['teacher','admin'].includes(me.role)){$('submissionComposer').classList.add('hidden');$('reviewComposer').classList.remove('hidden');$('reviewList').innerHTML=d.rows.filter(x=>x.status==='submitted').map(x=>`<div class="candidate"><b>${escapeHtml(x.homework_title)}</b> · ${escapeHtml(x.student_name)}<p style="white-space:pre-wrap">${escapeHtml(x.answer)}</p><label>Комментарий</label><input id="reviewComment${x.id}" maxlength="500"><button onclick="reviewSubmission(${x.id},'reviewed')">Проверено</button><button class="alt" onclick="reviewSubmission(${x.id},'returned')">Вернуть на доработку</button></div>`).join('')||'<p class="muted">Новых работ на проверку нет.</p>'}else{$('submissionComposer').classList.add('hidden');$('reviewComposer').classList.add('hidden')}}catch(e){$('submissionList').textContent=e.message}}
+async function submitHomework(){try{await api('/api/homework/submit','POST',{homework_id:+$('submissionHomework').value,answer:$('submissionAnswer').value});$('submissionAnswer').value='';await loadSubmissions();alert('Работа отправлена учителю')}catch(e){alert(e.message)}}
+async function reviewSubmission(id,status){try{await api('/api/homework/review','POST',{submission_id:id,status,teacher_comment:$('reviewComment'+id).value});await loadSubmissions();alert('Результат проверки сохранён')}catch(e){alert(e.message)}}
+async function saveGrade(){try{await api("/api/grades","POST",{student_id:+$("gradeStudent").value,subject_id:+$("gradeSubject").value,grade:+$("gradeValue").value,comment:$("gradeComment").value});$("gradeComment").value="";await loadAcademic();alert("Оценка сохранена")}catch(e){alert(e.message)}}
+async function saveHomework(){try{await api("/api/homework","POST",{subject_id:+$("hwSubject").value,title:$("hwTitle").value,description:$("hwDescription").value,due_date:$("hwDue").value});await loadAcademic();alert("Задание опубликовано")}catch(e){alert(e.message)}}
+async function loadAssessments(){try{let d=await api('/api/assessments');let labels=[];if(me.role==='student'){$('assessmentComposer').classList.add('hidden');$('assessmentAnalytics').classList.add('hidden');$('assessmentList').innerHTML=d.rows.map(a=>`<div class="candidate"><b>${escapeHtml(a.title)}</b> · ${escapeHtml(a.subject)}<p>${escapeHtml(a.description||'')}</p><span class="muted">Попыток: ${a.attempts}/${a.max_attempts} · ${a.due_at?'Срок: '+escapeHtml(a.due_at):'Без срока'}</span>${a.remaining_attempts>0?`<div id="quiz${a.id}">${a.questions.map((q,i)=>`<div class="candidate"><b>${i+1}. ${escapeHtml(q.text)}</b>${q.options.map((o,j)=>`<label style="display:block"><input style="width:auto;margin:5px" type="radio" name="q${a.id}_${i}" value="${j}"> ${escapeHtml(o)}</label>`).join('')}</div>`).join('')}<button onclick="submitAssessment(${a.id},${a.questions.length})">Отправить ответы</button></div>`:'<p class="tag">Попытки закончились</p>'}</div>`).join('')||'<p class="muted">Для вашего класса пока нет тестов.</p>'}else{$('assessmentComposer').classList.remove('hidden');$('assessmentClass').value=me.class_id||1;let ac=await api('/api/academic');$('assessmentSubject').innerHTML=ac.subjects.map(x=>`<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('');$('assessmentList').innerHTML=d.rows.map(a=>`<div class="candidate"><b>${escapeHtml(a.title)}</b> · ${escapeHtml(a.class_name)} · ${escapeHtml(a.subject)}<p class="muted">Попыток: ${a.attempt_count} · Средний результат: ${a.average_percent??'—'}%</p><button class="alt" onclick="loadAssessmentAttempts(${a.id})">Результаты учеников</button></div>`).join('')||'<p class="muted">Создайте первый тест.</p>'}}catch(e){$('assessmentList').textContent=e.message}}
+async function createAssessment(){try{let questions=JSON.parse($('assessmentQuestions').value);await api('/api/assessments','POST',{title:$('assessmentTitle').value,description:$('assessmentDescription').value,class_id:+$('assessmentClass').value,subject_id:+$('assessmentSubject').value,max_attempts:+$('assessmentAttempts').value,due_at:$('assessmentDue').value,questions});$('assessmentTitle').value='';await loadAssessments();alert('Тест опубликован')}catch(e){alert(e.message.includes('JSON')?'Проверьте формат JSON вопросов: '+e.message:e.message)}}
+async function submitAssessment(id,count){try{let answers=[];for(let i=0;i<count;i++){let chosen=document.querySelector(`input[name="q${id}_${i}"]:checked`);if(!chosen)throw Error('Ответьте на каждый вопрос');answers.push(+chosen.value)}let r=await api('/api/assessments/submit','POST',{assessment_id:id,answers});$('quiz'+id).innerHTML=`<p class="ok"><b>Результат: ${r.score}/${r.total} (${r.percent}%).</b></p>`;await loadAssessments()}catch(e){alert(e.message)}}
+async function loadAssessmentAttempts(id){try{let d=await api('/api/assessments/attempts?assessment_id='+id);$('assessmentAnalytics').classList.remove('hidden');$('assessmentAnalytics').innerHTML='<h3>Результаты теста</h3>'+(d.rows.map(x=>`<div class="candidate">${escapeHtml(x.student)} · ${x.score}/${x.total} · ${Math.round(100*x.score/x.total)}% · попытка ${x.attempt_no}<p class="muted">${escapeHtml(x.submitted_at)}</p></div>`).join('')||'Пока никто не прошёл тест.')}catch(e){alert(e.message)}}
+async function loadCalendar(){let params=new URLSearchParams();if($("eventFilter").value!=="all")params.set("type",$("eventFilter").value);let first=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1);params.set("from",first.toISOString().slice(0,10));params.set("to",new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+1,0).toISOString().slice(0,10));let d=await api("/api/events?"+params.toString());calendarRows=d.rows;renderCalendarMonth();$("eventList").innerHTML=d.rows.map(e=>{let controls=(me.role==="admin"||e.author_id===me.id)?`<div><button class="alt" onclick="editEventById(${e.id})">Изменить</button> <button class="red" onclick="deleteEvent(${e.id})">Удалить</button></div>`:"";return `<div class="candidate"><b>${escapeHtml(e.title)}</b> · ${e.event_date}<p>${escapeHtml(e.description)}</p><span class="muted">${e.type_label} · ${escapeHtml(e.author)}</span>${controls}</div>`}).join("")||"<p class='muted'>В этом месяце событий нет.</p>";$("eventComposer").classList.toggle("hidden",!["admin","teacher"].includes(me.role));await loadLessonChanges()}
+function shiftCalendarMonth(delta){calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+delta,1);loadCalendar()}
+function renderCalendarMonth(){let y=calendarMonth.getFullYear(),m=calendarMonth.getMonth(),names=["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];$("calendarMonthTitle").textContent=names[m]+" "+y;let offset=(new Date(y,m,1).getDay()+6)%7,total=new Date(y,m+1,0).getDate(),today=new Date().toISOString().slice(0,10),html=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(x=>`<div class="calendar-weekday">${x}</div>`).join("");for(let i=0;i<offset;i++)html+='<div class="calendar-day empty"></div>';for(let day=1;day<=total;day++){let ds=`${y}-${String(m+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`,items=calendarRows.filter(e=>e.event_date===ds),cls="calendar-day"+(ds===today?" today":"")+(items.length?" has-event":"");html+=`<div class="${cls}"><b>${day}</b>${items.length?`<span class="tag">${items.length} событ.</span><div class="day-label">${escapeHtml(items[0].title.slice(0,18))}</div>`:""}</div>`}$("calendarMonthGrid").innerHTML=html}
+async function loadLessonChanges(){try{let d=await api('/api/lesson-changes');$('lessonChangeList').innerHTML=d.rows.map(x=>`<div class="candidate"><b>${escapeHtml(x.class_name)} · ${escapeHtml(x.subject)}</b><p>${x.original_date} → <b>${x.new_date}</b> · ${escapeHtml(x.start_time)}–${escapeHtml(x.end_time)}</p><p class="muted">Учитель: ${escapeHtml(x.teacher)} · ${escapeHtml(x.note||'Без пояснения')}</p>${me.role==='admin'?`<button class="red" onclick="deleteLessonChange(${x.id})">Отменить перенос</button>`:''}</div>`).join('')||'<p class="muted">Переносов пока нет.</p>';if(me.role==='admin'){$('lessonChangeComposer').classList.remove('hidden');let t=await api('/api/admin/timetable');$('changeLesson').innerHTML=t.lessons.map(x=>`<option value="${x.id}">${escapeHtml(x.class_name)} · ${escapeHtml(x.subject)} · ${x.lesson_no}-й урок</option>`).join('')}}catch(e){$('lessonChangeList').textContent=e.message}}
+async function saveLessonChange(){try{await api('/api/lesson-changes','POST',{action:'create',lesson_id:+$('changeLesson').value,original_date:$('changeOldDate').value,new_date:$('changeNewDate').value,note:$('changeNote').value});$('changeStatus').textContent='Перенос сохранён. Ученики, родители и учитель получили уведомления.';$('changeNote').value='';await loadLessonChanges()}catch(e){$('changeStatus').textContent=e.message}}
+async function deleteLessonChange(id){if(!confirm('Отменить этот перенос?'))return;try{await api('/api/lesson-changes','POST',{action:'delete',change_id:id});await loadLessonChanges()}catch(e){alert(e.message)}}
+function editEventById(id){let e=calendarRows.find(x=>x.id===id);if(!e)return;$("eventId").value=e.id;$("eventTitle").value=e.title;$("eventDescription").value=e.description;$("eventDate").value=e.event_date;$("eventType").value=e.event_type;$("eventComposerTitle").textContent="Изменить событие";$("eventSaveButton").textContent="Сохранить изменения";$("eventCancelButton").style.display="inline-block";$("eventComposer").scrollIntoView({behavior:"smooth",block:"center"})}
+function cancelEventEdit(){$("eventId").value="";$("eventTitle").value="";$("eventDescription").value="";$("eventDate").value="";$("eventType").value="event";$("eventComposerTitle").textContent="Добавить событие";$("eventSaveButton").textContent="Добавить в календарь";$("eventCancelButton").style.display="none"}
+async function saveEvent(){try{let id=$("eventId").value;await api("/api/events","POST",{action:id?"update":"create",event_id:id?+id:undefined,title:$("eventTitle").value,description:$("eventDescription").value,event_date:$("eventDate").value,event_type:$("eventType").value});cancelEventEdit();await loadCalendar();alert(id?"Изменения сохранены":"Событие добавлено")}catch(e){alert(e.message)}}
+async function deleteEvent(id){if(!confirm("Удалить это событие из школьного календаря?"))return;try{await api("/api/events","POST",{action:"delete",event_id:id});await loadCalendar()}catch(e){alert(e.message)}}
+async function loadMaterials(){let d=await api("/api/materials");$("materialList").innerHTML=d.rows.map(m=>`<div class="candidate"><b>${escapeHtml(m.title)}</b><p>${escapeHtml(m.description)}</p><span class="muted">${escapeHtml(m.subject)}</span><p><a href="${escapeHtml(m.resource_url)}" target="_blank" rel="noopener noreferrer">Открыть материал ↗</a></p></div>`).join("")||"<p class='muted'>Материалов пока нет.</p>";$("materialComposer").classList.toggle("hidden",!["admin","teacher"].includes(me.role))}
+async function saveMaterial(){try{await api("/api/materials","POST",{subject_id:+$("matSubject").value,title:$("matTitle").value,description:$("matDescription").value,resource_url:$("matUrl").value});await loadMaterials();alert("Материал добавлен")}catch(e){alert(e.message)}}
+
+async function loadFinalGrades(){try{let d=await api('/api/term-grades');$('finalGradeList').innerHTML=d.rows.map(x=>`<div class="candidate"><b>${escapeHtml(x.student)}</b> · ${escapeHtml(x.subject)} — <b>${x.final_grade}</b><p class="muted">${escapeHtml(x.period)} · ${escapeHtml(x.school_year)} · ${escapeHtml(x.comment||'')}</p></div>`).join('')||'<p class="muted">Итоговых оценок пока нет.</p>';if(me.role==='admin'){$('finalGradeEditor').classList.remove('hidden');let p=await api('/api/people');let kids=p.rows.filter(x=>x.role_label==='ученик');$('finalStudent').innerHTML=kids.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join('');let a=await api('/api/academic');$('finalSubject').innerHTML=a.subjects.map(x=>`<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('')}else{$('finalGradeEditor').classList.add('hidden')}}catch(e){$('finalGradeList').textContent=e.message}}
+async function saveFinalGrade(){try{await api('/api/term-grades','POST',{student_id:+$('finalStudent').value,subject_id:+$('finalSubject').value,period:$('finalPeriod').value,school_year:$('finalYear').value,final_grade:+$('finalValue').value,comment:$('finalComment').value});await loadFinalGrades();alert('Итоговая оценка сохранена')}catch(e){alert(e.message)}}
+async function downloadReport(kind){try{let r=await fetch('/api/export.'+kind,{headers:{'Authorization':'Bearer '+token}});if(!r.ok){let d=await r.json();throw Error(d.error||'Ошибка экспорта')}let blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='YaSchool_report.'+kind;a.click();URL.revokeObjectURL(url)}catch(e){alert(e.message)}}
+
+async function loadAdmin(){if(me.role!=="admin"){$("adminDenied").classList.remove("hidden");$("adminTools").classList.add("hidden");return}$("adminDenied").classList.add("hidden");$("adminTools").classList.remove("hidden");let d=await api("/api/admin/people"),cl=await api("/api/admin/classes");$("classList").innerHTML=cl.rows.map(x=>`<div class="candidate">${escapeHtml(x.name)} · учеников: ${x.student_count}</div>`).join("")||"Нет классов";$("newClass").innerHTML='<option value="">Не назначать</option>'+cl.rows.map(x=>`<option value="${x.id}">${escapeHtml(x.name)}</option>`).join("");let role=$("peopleFilter").value;let rows=d.rows.filter(x=>role==="all"||x.role===role);let labels={student:"Ученик",teacher:"Учитель",parent:"Родитель",admin:"Администрация"};$("adminPeople").innerHTML=rows.map(x=>`<div class="candidate"><b>${escapeHtml(x.full_name)}</b> · ${labels[x.role]} · ${x.class_name?escapeHtml(x.class_name):"без класса"} · ${x.active?"Активен":"Отключён"}<div class="grid"><div><label>Класс</label><select id="personClass${x.id}"><option value="">Без класса</option>${cl.rows.map(c=>`<option value="${c.id}" ${x.class_id===c.id?"selected":""}>${escapeHtml(c.name)}</option>`).join("")}</select></div><div><label>Статус</label><select id="personActive${x.id}"><option value="1" ${x.active?"selected":""}>Активен</option><option value="0" ${!x.active?"selected":""}>Отключён</option></select></div></div><button class="alt" onclick="updatePerson(${x.id},'${x.role}')">Сохранить профиль</button></div>`).join("")||"Пользователей нет";await loadAdminRelations();await loadAdminAudit();await loadTimetableAdmin()}
+async function loadTimetableAdmin(){try{let d=await api('/api/admin/timetable');timetableAdminRows=d.lessons;let fill=(id,rows,label)=>$(id).innerHTML=rows.map(x=>`<option value="${x.id}">${escapeHtml(x[label])}</option>`).join('');fill('ttClass',d.classes,'name');fill('ttSubject',d.subjects,'name');fill('ttTeacher',d.teachers,'full_name');$('ttRoom').innerHTML='<option value="">Без кабинета</option>'+d.rooms.map(x=>`<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('');$('ttAdminList').innerHTML=d.lessons.map(x=>`<div class="candidate"><b>${escapeHtml(x.class_name)} · ${['Понедельник','Вторник','Среда','Четверг','Пятница'][x.weekday]} · ${x.lesson_no}-й урок</b><p>${escapeHtml(x.subject)} · ${escapeHtml(x.teacher)} · ${escapeHtml(x.room||'без кабинета')} · ${x.start_time}–${x.end_time}</p><button class="alt" onclick="editTimetableLesson(${x.id})">Изменить</button> <button class="red" onclick="deleteTimetableLesson(${x.id})">Удалить урок</button></div>`).join('')||'<p class="muted">Уроки пока не добавлены.</p>'}catch(e){$('ttStatus').textContent=e.message}}
+function editTimetableLesson(id){let x=timetableAdminRows.find(item=>item.id===id);if(!x)return;editingTimetableLessonId=x.id;$('ttClass').value=x.class_id;$('ttSubject').value=x.subject_id;$('ttTeacher').value=x.teacher_id;$('ttRoom').value=x.room_id||'';$('ttWeekday').value=x.weekday;$('ttLessonNo').value=x.lesson_no;$('ttStart').value=x.start_time;$('ttEnd').value=x.end_time;$('ttSaveButton').textContent='Сохранить изменения';$('ttCancelButton').style.display='inline-block';$('ttStatus').textContent='Редактирование урока №'+x.id;$('ttClass').scrollIntoView({behavior:'smooth',block:'center'})}
+function cancelTimetableEdit(){editingTimetableLessonId=null;$('ttSaveButton').textContent='Добавить урок';$('ttCancelButton').style.display='none';$('ttStatus').textContent='Режим добавления нового урока.'}
+async function saveTimetableLesson(){try{let action=editingTimetableLessonId?'update':'create',payload={action,lesson_id:editingTimetableLessonId||undefined,class_id:+$('ttClass').value,subject_id:+$('ttSubject').value,teacher_id:+$('ttTeacher').value,room_id:$('ttRoom').value?+$('ttRoom').value:null,weekday:+$('ttWeekday').value,lesson_no:+$('ttLessonNo').value,start_time:$('ttStart').value,end_time:$('ttEnd').value};await api('/api/admin/lessons','POST',payload);$('ttStatus').textContent=action==='update'?'Изменения расписания сохранены.':'Урок добавлен.';cancelTimetableEdit();await loadTimetableAdmin();await loadLessons()}catch(e){$('ttStatus').textContent=e.message}}
+async function deleteTimetableLesson(id){if(!confirm('Удалить урок из расписания?'))return;try{await api('/api/admin/lessons','POST',{action:'delete',lesson_id:id});if(editingTimetableLessonId===id)cancelTimetableEdit();$('ttStatus').textContent='Урок удалён.';await loadTimetableAdmin();await loadLessons()}catch(e){$('ttStatus').textContent=e.message}}
+async function loadAdminAudit(){try{let d=await api('/api/admin/audit?limit='+($('auditLimit')?.value||100));auditRows=d.rows||[];renderAudit()}catch(e){$('auditList').textContent=e.message}}
+function renderAudit(){let q=($('auditFilter')?.value||'').trim().toLowerCase();let rows=auditRows.filter(x=>(x.action+' '+x.details+' '+x.actor).toLowerCase().includes(q));$('auditList').innerHTML=rows.map(x=>`<div class="candidate"><b>${escapeHtml(x.action)}</b> · ${escapeHtml(x.actor)}<p class="muted">${escapeHtml(x.created_at)}</p><div>${escapeHtml(x.details)}</div></div>`).join('')||'<p class="muted">Нет подходящих записей.</p>'}
+async function downloadBackup(){try{$('backupStatus').textContent='Подготовка копии…';let r=await fetch('/api/admin/backup',{headers:{'Authorization':'Bearer '+token}});if(!r.ok){let d=await r.json();throw Error(d.error||'Не удалось создать копию')}let blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='YaSchool_backup_'+new Date().toISOString().slice(0,10)+'.db';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);$('backupStatus').textContent='Резервная копия подготовлена.';await loadAdminAudit()}catch(e){$('backupStatus').textContent=e.message}}
+async function createClass(){try{await api('/api/admin/classes','POST',{name:$('newClassName').value});$('newClassName').value='';await loadAdmin();alert('Класс создан')}catch(e){alert(e.message)}}
+async function createPerson(){try{await api('/api/admin/people','POST',{username:$('newUsername').value,full_name:$('newFullName').value,role:$('newRole').value,class_id:$('newClass').value||null,password:$('newPassword').value});$('newUsername').value='';$('newFullName').value='';$('newPassword').value='';await loadAdmin();alert('Учётная запись создана')}catch(e){alert(e.message)}}
+async function updatePerson(id,role){try{let class_id=$('personClass'+id).value||null,active=$('personActive'+id).value==='1';await api('/api/admin/people/update','POST',{user_id:id,role,class_id,active});await loadAdmin();alert('Профиль обновлён')}catch(e){alert(e.message)}}
+async function loadAdminRelations(){let d=await api('/api/admin/relations');let parents=d.people.filter(x=>x.role==='parent'),students=d.people.filter(x=>x.role==='student'),teachers=d.people.filter(x=>x.role==='teacher');$('linkParent').innerHTML=parents.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join('');$('linkStudent').innerHTML=students.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)} · ${escapeHtml(x.class_name||'без класса')}</option>`).join('');$('qualTeacher').innerHTML=teachers.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join('');$('qualSubject').innerHTML=d.subjects.map(x=>`<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('');$('parentLinks').innerHTML=d.links.map(x=>`<div class="candidate">${escapeHtml(x.parent)} → ${escapeHtml(x.student)} <button class="red" onclick="removeParentLink(${x.parent_id},${x.student_id})">Удалить связь</button></div>`).join('')||'Связей пока нет';$('qualificationList').innerHTML=d.qualifications.map(x=>`<div class="candidate">${escapeHtml(x.teacher)} · ${escapeHtml(x.subject)} <button class="red" onclick="removeQualification(${x.teacher_id},${x.subject_id})">Удалить</button></div>`).join('')||'Квалификации не назначены'}
+async function addParentLink(){try{await api('/api/admin/relations/link','POST',{parent_id:+$('linkParent').value,student_id:+$('linkStudent').value});await loadAdminRelations();alert('Связь добавлена')}catch(e){alert(e.message)}}
+async function removeParentLink(parent_id,student_id){try{await api('/api/admin/relations/unlink','POST',{parent_id,student_id});await loadAdminRelations()}catch(e){alert(e.message)}}
+async function addQualification(){try{await api('/api/admin/relations/qualification','POST',{teacher_id:+$('qualTeacher').value,subject_id:+$('qualSubject').value});await loadAdminRelations();alert('Квалификация назначена')}catch(e){alert(e.message)}}
+async function removeQualification(teacher_id,subject_id){try{await api('/api/admin/relations/unqualification','POST',{teacher_id,subject_id});await loadAdminRelations()}catch(e){alert(e.message)}}
+$("absDate").value=new Date().toISOString().slice(0,10);
+</script></body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    def sendj(self, status, obj):
+        b=json.dumps(obj,ensure_ascii=False).encode()
+        self.send_response(status);self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Content-Length",str(len(b)));self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b)
+    def body(self):
+        n=int(self.headers.get("Content-Length","0"))
+        if n>100000: raise ValueError()
+        return json.loads(self.rfile.read(n) or b"{}")
+    def require(self):
+        u=user_from_token(self)
+        if not u:self.sendj(401,{"error":"Войдите в систему"})
+        return u
+    def do_GET(self):
+        path=urlparse(self.path).path
+        if path=="/":
+            b=PAGE.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.send_header("X-Content-Type-Options","nosniff");self.send_header("Referrer-Policy","same-origin");self.send_header("X-Frame-Options","DENY");self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b);return
+        u=self.require()
+        if not u:return
+        with conn() as c:
+            if path=="/api/lessons":
+                qs=parse_qs(urlparse(self.path).query)
+                try: selected=date.fromisoformat(qs.get("date",[date.today().isoformat()])[0])
+                except ValueError: selected=date.today()
+                rows=c.execute("""SELECT l.id,l.class_id,l.weekday,l.lesson_no,l.start_time,l.end_time,
+                    s.name subject,t.full_name teacher,t.id teacher_id,r.name room
+                    FROM lessons l JOIN subjects s ON s.id=l.subject_id
+                    JOIN users t ON t.id=l.teacher_id LEFT JOIN rooms r ON r.id=l.room_id
+                    ORDER BY l.weekday,l.lesson_no""").fetchall()
+                out=[]
+                # Обычные уроки выбранного дня, кроме тех, которые перенесены с этой даты.
+                for x in rows:
+                    moved=c.execute("""SELECT id,new_date,note FROM lesson_date_changes
+                        WHERE lesson_id=? AND original_date=?""",(x["id"],selected.isoformat())).fetchone()
+                    if x["weekday"]!=selected.weekday() or moved:
+                        continue
+                    d=dict(x);d["substitute"]=None;d["substitute_teacher_id"]=None
+                    d["schedule_date"]=selected.isoformat();d["is_moved"]=False;d["change_note"]=""
+                    sub=c.execute("SELECT u.id,u.full_name FROM lesson_substitutions z JOIN users u ON u.id=z.substitute_teacher_id WHERE z.lesson_id=? AND z.substitution_date=?",(x["id"],selected.isoformat())).fetchone()
+                    if sub:d["substitute"]=sub["full_name"];d["substitute_teacher_id"]=sub["id"]
+                    out.append(d)
+                # Уроки, перенесённые НА выбранную дату, добавляются даже если это другой день недели.
+                moved_rows=c.execute("""SELECT l.id,l.class_id,l.weekday,l.lesson_no,l.start_time,l.end_time,
+                    s.name subject,t.full_name teacher,t.id teacher_id,r.name room,
+                    x.note change_note
+                    FROM lesson_date_changes x JOIN lessons l ON l.id=x.lesson_id
+                    JOIN subjects s ON s.id=l.subject_id JOIN users t ON t.id=l.teacher_id
+                    LEFT JOIN rooms r ON r.id=l.room_id
+                    WHERE x.new_date=? ORDER BY l.start_time,l.lesson_no""",(selected.isoformat(),)).fetchall()
+                for x in moved_rows:
+                    d=dict(x);d["substitute"]=None;d["substitute_teacher_id"]=None
+                    d["schedule_date"]=selected.isoformat();d["is_moved"]=True
+                    sub=c.execute("SELECT u.id,u.full_name FROM lesson_substitutions z JOIN users u ON u.id=z.substitute_teacher_id WHERE z.lesson_id=? AND z.substitution_date=?",(x["id"],selected.isoformat())).fetchone()
+                    if sub:d["substitute"]=sub["full_name"];d["substitute_teacher_id"]=sub["id"]
+                    out.append(d)
+                out.sort(key=lambda item:(item["start_time"],item["lesson_no"]))
+                self.sendj(200,{"rows":out,"date":selected.isoformat()})
+            elif path=="/api/requests":
+                if u["role"]!="admin":
+                    rows=c.execute("SELECT * FROM absence_requests WHERE teacher_id=? ORDER BY id DESC",(u["id"],)).fetchall()
+                else: rows=c.execute("SELECT * FROM absence_requests ORDER BY id DESC").fetchall()
+                result=[]
+                for r in rows:
+                    ids=[int(v) for v in r["lesson_ids"].split(",") if v]
+                    lesson_rows=[]
+                    for lid in ids:
+                        l=c.execute("""SELECT l.id,l.weekday,l.lesson_no,s.name subject,l.start_time,l.end_time
+                          FROM lessons l JOIN subjects s ON s.id=l.subject_id WHERE l.id=?""",(lid,)).fetchone()
+                        if l:lesson_rows.append(dict(l))
+                    proposals=[]
+                    for l in lesson_rows:
+                        p=c.execute("""SELECT z.id,z.status,u.full_name candidate FROM substitutions z
+                          JOIN users u ON u.id=z.substitute_teacher_id WHERE z.absence_request_id=? AND z.lesson_id=?""",(r["id"],l["id"])).fetchone()
+                        if p:
+                            proposals.append({"id":p["id"],"status":p["status"],"candidate":p["full_name"],
+                              "lesson":f'{l["lesson_no"]}-й урок · {l["subject"]}',"reason":"Предметная квалификация и отсутствие конфликта в этом слоте проверены"})
+                    teacher=c.execute("SELECT full_name FROM users WHERE id=?",(r["teacher_id"],)).fetchone()
+                    daynames=["Пн","Вт","Ср","Чт","Пт"]
+                    summary=", ".join(f'{daynames[l["weekday"]]}: {l["lesson_no"]}. {l["subject"]}' for l in lesson_rows)
+                    result.append({"id":r["id"],"teacher":teacher["full_name"],"absence_date":r["absence_date"],
+                      "status":r["status"],"status_label":{"pending":"Ожидает решения","approved":"Обработана","rejected":"Отклонена"}[r["status"]],
+                      "lesson_summary":summary,"note":r["note"],"proposals":proposals})
+                self.sendj(200,{"rows":result})
+            elif path=="/api/academic":
+                query=urlparse(self.path).query
+                requested=None
+                if "student_id=" in query:
+                    try:requested=int(query.split("student_id=")[-1].split("&")[0])
+                    except ValueError:requested=-1
+                if u["role"]=="student": student_id=u["id"]
+                elif u["role"]=="parent":
+                    links=c.execute("SELECT student_id FROM parent_links WHERE parent_id=?",(u["id"],)).fetchall()
+                    allowed_ids=[x["student_id"] for x in links]
+                    student_id=requested if requested in allowed_ids else (allowed_ids[0] if allowed_ids else -1)
+                    children=c.execute("SELECT u.id,u.full_name FROM parent_links p JOIN users u ON u.id=p.student_id WHERE p.parent_id=?",(u["id"],)).fetchall()
+                elif u["role"]=="teacher":
+                    student_id=requested if requested and c.execute("SELECT id FROM users WHERE id=? AND role='student'",(requested,)).fetchone() else -1
+                else:
+                    student_id=requested
+                grades=[];homework=[]
+                if student_id:
+                    st=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student'",(student_id,)).fetchone()
+                    if st and (u["role"] in ("admin","teacher") or u["role"]=="student" and student_id==u["id"] or u["role"]=="parent" and student_id in [x["student_id"] for x in c.execute("SELECT student_id FROM parent_links WHERE parent_id=?",(u["id"],)).fetchall()]):
+                        grades=[dict(x) for x in c.execute("""SELECT g.grade,g.comment,g.created_at,s.name subject,t.full_name teacher FROM grades g
+                          JOIN subjects s ON s.id=g.subject_id JOIN users t ON t.id=g.teacher_id WHERE g.student_id=? ORDER BY g.id DESC""",(student_id,)).fetchall()]
+                        homework=[dict(x) for x in c.execute("""SELECT h.title,h.description,h.due_date,s.name subject FROM homework h
+                          JOIN subjects s ON s.id=h.subject_id WHERE h.class_id=? ORDER BY h.due_date""",(st["class_id"],)).fetchall()]
+                subjects=[dict(x) for x in c.execute("SELECT id,name FROM subjects ORDER BY name").fetchall()] if u["role"] in ("teacher","admin") else []
+                result={"grades":grades,"homework":homework,"subjects":subjects}
+                if u["role"]=="parent":result["children"]=[dict(x) for x in children]
+                self.sendj(200,result)
+            elif path=="/api/attendance":
+                qs=parse_qs(urlparse(self.path).query)
+                try: day=date.fromisoformat(qs.get("date",[date.today().isoformat()])[0]).isoformat()
+                except ValueError:self.sendj(400,{"error":"Некорректная дата"});return
+                lesson_id=int(qs.get("lesson_id",["0"])[0] or 0)
+                baseq="SELECT a.*,st.full_name student,l.lesson_no,s.name subject FROM attendance a JOIN users st ON st.id=a.student_id JOIN lessons l ON l.id=a.lesson_id JOIN subjects s ON s.id=l.subject_id WHERE a.attendance_date=?"
+                args=[day]
+                if u["role"] in ("teacher","admin"):
+                    if lesson_id:baseq+=" AND a.lesson_id=?";args.append(lesson_id)
+                    if u["role"]=="teacher":baseq+=" AND (l.teacher_id=? OR EXISTS(SELECT 1 FROM lesson_substitutions z WHERE z.lesson_id=l.id AND z.substitution_date=? AND z.substitute_teacher_id=?))";args.extend([u["id"],day,u["id"]])
+                elif u["role"]=="student":baseq+=" AND a.student_id=?";args.append(u["id"])
+                elif u["role"]=="parent":baseq+=" AND a.student_id IN (SELECT student_id FROM parent_links WHERE parent_id=?)";args.append(u["id"])
+                else:baseq+=" AND 1=0"
+                rows=c.execute(baseq+" ORDER BY l.lesson_no,st.full_name",args).fetchall()
+                self.sendj(200,{"rows":[dict(r) for r in rows],"date":day})
+            elif path=="/api/reports":
+                if u["role"] not in ("teacher","admin"):
+                    self.sendj(403,{"error":"Отчёты доступны учителям и администрации"});return
+                grades=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id GROUP BY st.id,s.id ORDER BY st.full_name,s.name").fetchall()
+                attendance=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id GROUP BY st.id,a.status ORDER BY st.full_name,a.status").fetchall()
+                self.sendj(200,{"grades":[dict(x) for x in grades],"attendance":[dict(x) for x in attendance]})
+            elif path=="/api/term-grades":
+                if u["role"]=="student": filt="WHERE tg.student_id=?"; args=(u["id"],)
+                elif u["role"]=="parent": filt="WHERE tg.student_id IN (SELECT student_id FROM parent_links WHERE parent_id=?)"; args=(u["id"],)
+                elif u["role"] in ("teacher","admin"): filt=""; args=()
+                else: self.sendj(403,{"error":"Нет доступа"}); return
+                rows=c.execute("SELECT tg.*,st.full_name student,s.name subject FROM term_grades tg JOIN users st ON st.id=tg.student_id JOIN subjects s ON s.id=tg.subject_id "+filt+" ORDER BY st.full_name,s.name,tg.id",args).fetchall()
+                self.sendj(200,{"rows":[dict(x) for x in rows]})
+            elif path in ("/api/export.xlsx","/api/export.pdf"):
+                if u["role"] not in ("teacher","admin"):
+                    self.sendj(403,{"error":"Экспорт доступен учителям и администрации"}); return
+                grade_rows=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id GROUP BY st.id,s.id ORDER BY st.full_name,s.name").fetchall()
+                att_rows=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id GROUP BY st.id,a.status ORDER BY st.full_name,a.status").fetchall()
+                final_rows=c.execute("SELECT st.full_name student,s.name subject,tg.period,tg.school_year,tg.final_grade FROM term_grades tg JOIN users st ON st.id=tg.student_id JOIN subjects s ON s.id=tg.subject_id ORDER BY st.full_name,s.name,tg.period").fetchall()
+                if path.endswith('.xlsx'):
+                    from openpyxl import Workbook
+                    from openpyxl.styles import Font, PatternFill
+                    wb=Workbook(); ws=wb.active; ws.title='Средний балл'; ws.append(['Ученик','Предмет','Средний балл','Количество оценок'])
+                    for row in grade_rows: ws.append(list(row))
+                    ws2=wb.create_sheet('Посещаемость');ws2.append(['Ученик','Статус','Количество'])
+                    for row in att_rows:ws2.append(list(row))
+                    ws3=wb.create_sheet('Итоговые оценки');ws3.append(['Ученик','Предмет','Период','Учебный год','Оценка'])
+                    for row in final_rows:ws3.append(list(row))
+                    for sh in wb.worksheets:
+                        sh.freeze_panes='A2';sh.auto_filter.ref=sh.dimensions
+                        for cell in sh[1]:cell.font=Font(bold=True,color='FFFFFF');cell.fill=PatternFill('solid',fgColor='274C77')
+                        for col in sh.columns:
+                            letter=col[0].column_letter;sh.column_dimensions[letter].width=min(38,max(14,max(len(str(x.value or '')) for x in col)+2))
+                    out=io.BytesIO();wb.save(out);payload=out.getvalue();ctype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';name='YaSchool_report.xlsx'
+                else:
+                    from reportlab.lib.pagesizes import A4
+                    from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,Table,TableStyle
+                    from reportlab.lib import colors
+                    from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
+                    from reportlab.pdfbase import pdfmetrics
+                    from reportlab.pdfbase.ttfonts import TTFont
+                    out=io.BytesIO();doc=SimpleDocTemplate(out,pagesize=A4);styles=getSampleStyleSheet()
+                    font_path=str(Path(__file__).with_name('DejaVuSans.ttf'))
+                    if Path(font_path).exists():pdfmetrics.registerFont(TTFont('DejaVu',font_path));styles['Normal'].fontName='DejaVu';styles['Title'].fontName='DejaVu'
+                    story=[Paragraph('YaSchool — сводный отчёт',styles['Title']),Spacer(1,12),Paragraph('Средний балл по предметам',styles['Heading2'])]
+                    data=[['Ученик','Предмет','Средний','Оценок']]+[[str(x['student']),str(x['subject']),str(x['average']),str(x['count'])] for x in grade_rows]
+                    t=Table(data,repeatRows=1);t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#274C77')),('TEXTCOLOR',(0,0),(-1,0),colors.white),('GRID',(0,0),(-1,-1),.4,colors.grey),('FONTSIZE',(0,0),(-1,-1),8)]));story.extend([t,Spacer(1,14),Paragraph('Посещаемость',styles['Heading2'])])
+                    data=[['Ученик','Статус','Количество']]+[[str(x['student']),str(x['status']),str(x['count'])] for x in att_rows];t=Table(data,repeatRows=1);t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#274C77')),('TEXTCOLOR',(0,0),(-1,0),colors.white),('GRID',(0,0),(-1,-1),.4,colors.grey),('FONTSIZE',(0,0),(-1,-1),8)]));story.extend([t,Spacer(1,14),Paragraph('Итоговые оценки',styles['Heading2'])])
+                    data=[['Ученик','Предмет','Период','Год','Оценка']]+[[str(x['student']),str(x['subject']),str(x['period']),str(x['school_year']),str(x['final_grade'])] for x in final_rows];t=Table(data,repeatRows=1);t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#274C77')),('TEXTCOLOR',(0,0),(-1,0),colors.white),('GRID',(0,0),(-1,-1),.4,colors.grey),('FONTSIZE',(0,0),(-1,-1),7)]));story.append(t);doc.build(story);payload=out.getvalue();ctype='application/pdf';name='YaSchool_report.pdf'
+                self.send_response(200);self.send_header('Content-Type',ctype);self.send_header('Content-Disposition',f'attachment; filename="{name}"');self.send_header('Content-Length',str(len(payload)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(payload)
+            elif path=="/api/events":
+                qs=parse_qs(urlparse(self.path).query);filters=["e.audience IN ('all',?)"];args=[u["role"]]
+                event_type=qs.get("type",[""])[0]
+                if event_type in ("event","exam","holiday"):filters.append("e.event_type=?");args.append(event_type)
+                from_date=qs.get("from",[""])[0]
+                if from_date:
+                    try:from_date=date.fromisoformat(from_date).isoformat()
+                    except ValueError:self.sendj(400,{"error":"Некорректная дата фильтра"});return
+                    filters.append("e.event_date>=?");args.append(from_date)
+                to_date=qs.get("to",[""])[0]
+                if to_date:
+                    try:to_date=date.fromisoformat(to_date).isoformat()
+                    except ValueError:self.sendj(400,{"error":"Некорректная конечная дата фильтра"});return
+                    filters.append("e.event_date<=?");args.append(to_date)
+                rows=c.execute("SELECT e.*,u.full_name author FROM school_events e JOIN users u ON u.id=e.author_id WHERE "+" AND ".join(filters)+" ORDER BY e.event_date,e.id",args).fetchall()
+                labels={"event":"Мероприятие","exam":"Контрольная / экзамен","holiday":"Каникулы / выходной"}
+                self.sendj(200,{"rows":[{"id":r["id"],"author_id":r["author_id"],"author":r["author"],"title":r["title"],"description":r["description"],"event_date":r["event_date"],"event_type":r["event_type"],"type_label":labels.get(r["event_type"],"Событие")} for r in rows]})
+            elif path=="/api/lesson-changes":
+                if u["role"]=="admin":
+                    scope="1=1";args=[]
+                elif u["role"]=="teacher":
+                    scope="l.teacher_id=?";args=[u["id"]]
+                elif u["role"]=="student":
+                    scope="l.class_id=(SELECT class_id FROM users WHERE id=?)";args=[u["id"]]
+                else:
+                    scope="l.class_id IN (SELECT st.class_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE pl.parent_id=?)";args=[u["id"]]
+                rows=c.execute(f"""SELECT x.id,x.original_date,x.new_date,x.note,cl.name class_name,s.name subject,l.lesson_no,l.start_time,l.end_time,t.full_name teacher
+                  FROM lesson_date_changes x JOIN lessons l ON l.id=x.lesson_id JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id JOIN users t ON t.id=l.teacher_id
+                  WHERE {scope} ORDER BY x.new_date,x.original_date""",args).fetchall()
+                self.sendj(200,{"rows":[dict(r) for r in rows]})
+            elif path=="/api/materials":
+                rows=c.execute("""SELECT m.*,s.name subject FROM learning_materials m JOIN subjects s ON s.id=m.subject_id
+                  JOIN users a ON a.id=m.author_id WHERE m.class_id IN (SELECT class_id FROM users WHERE id=? UNION SELECT class_id FROM users WHERE role='student' AND class_id IS NOT NULL)
+                  ORDER BY m.id DESC""",(u["id"],)).fetchall()
+                self.sendj(200,{"rows":[{"title":r["title"],"description":r["description"],"resource_url":r["resource_url"],"subject":r["subject"]} for r in rows]})
+            elif path=="/api/admin/audit":
+                if u["role"]!="admin":self.sendj(403,{"error":"Доступ только для администрации"});return
+                try:limit=max(1,min(200,int(parse_qs(urlparse(self.path).query).get("limit",["100"])[0])))
+                except ValueError:limit=100
+                rows=c.execute("""SELECT a.action,a.details,a.created_at,COALESCE(u.full_name,'Система') actor
+                  FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT ?""",(limit,)).fetchall()
+                self.sendj(200,{"rows":[dict(x) for x in rows]})
+            elif path=="/api/admin/backup":
+                if u["role"]!="admin":self.sendj(403,{"error":"Резервную копию может скачать только администрация"});return
+                audit(c,u["id"],"database_backup_created","Администратор скачал резервную копию базы данных")
+                c.commit()
+                temp_path=None
+                try:
+                    with tempfile.NamedTemporaryFile(prefix="yaschool_backup_",suffix=".db",delete=False) as tmp:temp_path=Path(tmp.name)
+                    dest=sqlite3.connect(str(temp_path))
+                    c.backup(dest)
+                    dest.close()
+                    payload=temp_path.read_bytes()
+                finally:
+                    if temp_path and temp_path.exists():temp_path.unlink()
+                self.send_response(200);self.send_header("Content-Type","application/octet-stream")
+                self.send_header("Content-Disposition","attachment; filename=YaSchool_backup.db")
+                self.send_header("Content-Length",str(len(payload)));self.send_header("Cache-Control","no-store")
+                self.end_headers();self.wfile.write(payload)
+            elif path=="/api/admin/relations":
+                if u["role"]!="admin":self.sendj(403,{"error":"Доступ только для администрации"});return
+                people=c.execute("SELECT u.id,u.full_name,u.role,cl.name class_name FROM users u LEFT JOIN classes cl ON cl.id=u.class_id WHERE u.active=1 ORDER BY u.full_name").fetchall()
+                links=c.execute("SELECT p.parent_id,p.student_id,a.full_name parent,b.full_name student FROM parent_links p JOIN users a ON a.id=p.parent_id JOIN users b ON b.id=p.student_id ORDER BY a.full_name,b.full_name").fetchall()
+                quals=c.execute("SELECT ts.teacher_id,ts.subject_id,u.full_name teacher,s.name subject FROM teacher_subjects ts JOIN users u ON u.id=ts.teacher_id JOIN subjects s ON s.id=ts.subject_id ORDER BY u.full_name,s.name").fetchall()
+                subjects=c.execute("SELECT id,name FROM subjects ORDER BY name").fetchall()
+                self.sendj(200,{"people":[dict(x) for x in people],"links":[dict(x) for x in links],"qualifications":[dict(x) for x in quals],"subjects":[dict(x) for x in subjects]})
+            elif path=="/api/admin/timetable":
+                if u["role"]!="admin":self.sendj(403,{"error":"Конструктор расписания доступен администрации"});return
+                classes=c.execute("SELECT id,name FROM classes ORDER BY name").fetchall()
+                subjects=c.execute("SELECT id,name FROM subjects ORDER BY name").fetchall()
+                teachers=c.execute("SELECT id,full_name FROM users WHERE role='teacher' AND active=1 ORDER BY full_name").fetchall()
+                rooms=c.execute("SELECT id,name FROM rooms ORDER BY name").fetchall()
+                lessons=c.execute("""SELECT l.id,l.class_id,l.subject_id,l.teacher_id,l.room_id,l.weekday,l.lesson_no,l.start_time,l.end_time,cl.name class_name,s.name subject,t.full_name teacher,r.name room
+                  FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id JOIN users t ON t.id=l.teacher_id LEFT JOIN rooms r ON r.id=l.room_id
+                  ORDER BY l.weekday,l.lesson_no,cl.name""").fetchall()
+                self.sendj(200,{"classes":[dict(x) for x in classes],"subjects":[dict(x) for x in subjects],"teachers":[dict(x) for x in teachers],"rooms":[dict(x) for x in rooms],"lessons":[dict(x) for x in lessons]})
+            elif path=="/api/admin/classes":
+                if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может управлять классами"});return
+                rows=c.execute("SELECT cl.id,cl.name,COUNT(us.id) student_count FROM classes cl LEFT JOIN users us ON us.class_id=cl.id AND us.role='student' AND us.active=1 GROUP BY cl.id ORDER BY cl.name").fetchall()
+                self.sendj(200,{"rows":[dict(r) for r in rows]})
+            elif path=="/api/admin/people":
+                if u["role"]!="admin":self.sendj(403,{"error":"Доступ только для администрации"});return
+                rows=c.execute("SELECT us.id,us.full_name,us.role,us.class_id,cl.name class_name,us.active FROM users us LEFT JOIN classes cl ON cl.id=us.class_id ORDER BY us.role,us.full_name").fetchall()
+                self.sendj(200,{"rows":[dict(r) for r in rows]})
+            elif path=="/api/people":
+                # Скрываем логины; выдаём только имена и роли, с которыми разрешён контакт.
+                allowed={"student":["teacher","admin"],"parent":["teacher","admin"],
+                         "teacher":["student","parent","admin"],"admin":["student","teacher","parent"]}
+                roles=allowed.get(u["role"],[])
+                marks=",".join("?" for _ in roles)
+                rows=c.execute(f"SELECT id,full_name,role FROM users WHERE active=1 AND role IN ({marks}) AND id<>? ORDER BY role,full_name",
+                               (*roles,u["id"])).fetchall() if roles else []
+                labels={"student":"ученик","teacher":"учитель","admin":"администрация","parent":"родитель"}
+                self.sendj(200,{"rows":[{"id":r["id"],"full_name":r["full_name"],"role_label":labels[r["role"]]} for r in rows]})
+            elif path=="/api/messages":
+                peer=int(urlparse(self.path).query.split("peer_id=")[-1].split("&")[0] or 0)
+                allowed={"student":["teacher","admin"],"parent":["teacher","admin"],
+                         "teacher":["student","parent","admin"],"admin":["student","teacher","parent"]}
+                target=c.execute("SELECT id,role FROM users WHERE id=? AND active=1",(peer,)).fetchone()
+                if not target or target["role"] not in allowed.get(u["role"],[]):
+                    self.sendj(403,{"error":"Переписка с этим адресатом недоступна"});return
+                rows=c.execute("""SELECT m.*,s.full_name sender FROM direct_messages m
+                  JOIN users s ON s.id=m.sender_id
+                  WHERE (m.sender_id=? AND m.recipient_id=?) OR (m.sender_id=? AND m.recipient_id=?)
+                  ORDER BY m.id LIMIT 200""",(u["id"],peer,peer,u["id"])).fetchall()
+                c.execute("UPDATE direct_messages SET is_read=1 WHERE sender_id=? AND recipient_id=?",(peer,u["id"]))
+                self.sendj(200,{"rows":[{"sender":r["sender"],"body":r["body"],"created_at":r["created_at"],"mine":r["sender_id"]==u["id"]} for r in rows]})
+            elif path=="/api/announcements":
+                rows=c.execute("""SELECT a.*,u.full_name author FROM announcements a JOIN users u ON u.id=a.author_id
+                  WHERE a.active=1 AND (a.audience='all' OR a.audience=?) ORDER BY a.id DESC LIMIT 100""",(u["role"],)).fetchall()
+                labels={"all":"все","student":"ученики","parent":"родители","teacher":"учителя"}
+                self.sendj(200,{"rows":[{"title":r["title"],"body":r["body"],"author":r["author"],
+                  "created_at":r["created_at"],"audience_label":labels.get(r["audience"],"все")} for r in rows]})
+            elif path=="/api/homework/submissions":
+                if u["role"]=="student":
+                    rows=c.execute("""SELECT hs.*,h.title homework_title,s.name subject,h.due_date,NULL student_name FROM homework_submissions hs JOIN homework h ON h.id=hs.homework_id JOIN subjects s ON s.id=h.subject_id WHERE hs.student_id=? ORDER BY hs.submitted_at DESC""",(u["id"],)).fetchall()
+                    homework=c.execute("SELECT h.id,h.title,s.name subject,h.due_date FROM homework h JOIN subjects s ON s.id=h.subject_id WHERE h.class_id=(SELECT class_id FROM users WHERE id=?) AND h.due_date>=date('now','-30 day') ORDER BY h.due_date",(u["id"],)).fetchall()
+                elif u["role"] in ("teacher","admin"):
+                    q="""SELECT hs.*,h.title homework_title,s.name subject,h.due_date,st.full_name student_name FROM homework_submissions hs JOIN homework h ON h.id=hs.homework_id JOIN subjects s ON s.id=h.subject_id JOIN users st ON st.id=hs.student_id"""
+                    args=[]
+                    if u["role"]=="teacher":q+=" WHERE h.teacher_id=?";args=[u["id"]]
+                    rows=c.execute(q+" ORDER BY CASE hs.status WHEN 'submitted' THEN 0 ELSE 1 END,hs.submitted_at DESC",args).fetchall();homework=[]
+                elif u["role"]=="parent":
+                    rows=c.execute("""SELECT hs.*,h.title homework_title,s.name subject,h.due_date,st.full_name student_name FROM homework_submissions hs JOIN homework h ON h.id=hs.homework_id JOIN subjects s ON s.id=h.subject_id JOIN users st ON st.id=hs.student_id WHERE hs.student_id IN (SELECT student_id FROM parent_links WHERE parent_id=?) ORDER BY hs.submitted_at DESC""",(u["id"],)).fetchall();homework=[]
+                else:rows=[];homework=[]
+                self.sendj(200,{"rows":[dict(x) for x in rows],"homework":[dict(x) for x in homework]})
+            elif path=="/api/assessments":
+                if u["role"]=="student":
+                    rows=c.execute("""SELECT a.id,a.title,a.description,a.due_at,a.max_attempts,s.name subject,
+                      (SELECT COUNT(*) FROM assessment_attempts t WHERE t.assessment_id=a.id AND t.student_id=?) attempts
+                      FROM assessments a JOIN subjects s ON s.id=a.subject_id WHERE a.active=1 AND a.class_id=?
+                      ORDER BY CASE WHEN a.due_at='' THEN 1 ELSE 0 END,a.due_at,a.id DESC""",(u["id"],u["class_id"])).fetchall()
+                    out=[]
+                    for r in rows:
+                        item=dict(r); item["questions"]=json.loads(c.execute("SELECT questions_json FROM assessments WHERE id=?",(r["id"],)).fetchone()[0])
+                        for q in item["questions"]: q.pop("correct_index",None)
+                        item["remaining_attempts"]=max(0,item["max_attempts"]-item["attempts"]);out.append(item)
+                    self.sendj(200,{"rows":out})
+                elif u["role"] in ("teacher","admin"):
+                    q="""SELECT a.id,a.title,a.description,a.due_at,a.max_attempts,a.active,cl.name class_name,s.name subject,
+                      COUNT(t.id) attempt_count,ROUND(AVG(CASE WHEN t.total>0 THEN 100.0*t.score/t.total END),1) average_percent
+                      FROM assessments a JOIN classes cl ON cl.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+                      LEFT JOIN assessment_attempts t ON t.assessment_id=a.id"""
+                    args=[]
+                    if u["role"]=="teacher":q+=" WHERE a.author_id=?";args=[u["id"]]
+                    q+=" GROUP BY a.id ORDER BY a.id DESC"
+                    self.sendj(200,{"rows":[dict(r) for r in c.execute(q,args).fetchall()]})
+                else:self.sendj(403,{"error":"Раздел тестирования недоступен"})
+            elif path=="/api/assessments/attempts":
+                if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
+                aid=int(parse_qs(urlparse(self.path).query).get("assessment_id",["0"])[0])
+                q="""SELECT t.id,t.attempt_no,t.score,t.total,t.submitted_at,u.full_name student
+                  FROM assessment_attempts t JOIN assessments a ON a.id=t.assessment_id JOIN users u ON u.id=t.student_id WHERE a.id=?"""
+                args=[aid]
+                if u["role"]=="teacher":q+=" AND a.author_id=?";args.append(u["id"])
+                q+=" ORDER BY t.submitted_at DESC"
+                self.sendj(200,{"rows":[dict(r) for r in c.execute(q,args).fetchall()]})
+            elif path=="/api/analytics":
+                if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Аналитика доступна учителям и администрации"});return
+                class_id=int(parse_qs(urlparse(self.path).query).get("class_id",["0"])[0])
+                if u["role"]=="teacher":
+                    owned=c.execute("SELECT DISTINCT class_id FROM lessons WHERE teacher_id=?",(u["id"],)).fetchall()
+                    allowed=[x[0] for x in owned]
+                    if class_id and class_id not in allowed:self.sendj(403,{"error":"Нет доступа к этому классу"});return
+                    if not class_id and allowed:class_id=allowed[0]
+                params=[];where=""
+                if class_id:where=" WHERE u.class_id=?";params=[class_id]
+                totals=c.execute("SELECT COUNT(*) students FROM users u WHERE u.role='student' AND u.active=1"+(" AND u.class_id=?" if class_id else ""),params).fetchone()[0]
+                grades=c.execute("SELECT COUNT(*) n,ROUND(AVG(g.grade),2) avg_grade, SUM(CASE WHEN g.grade>=4 THEN 1 ELSE 0 END) good FROM grades g JOIN users u ON u.id=g.student_id"+(" WHERE u.class_id=?" if class_id else ""),params).fetchone()
+                att=c.execute("SELECT COUNT(*) n,SUM(CASE WHEN a.status IN ('absent','late') THEN 1 ELSE 0 END) misses FROM attendance a JOIN users u ON u.id=a.student_id"+(" WHERE u.class_id=?" if class_id else ""),params).fetchone()
+                by_subject=c.execute("SELECT s.name subject,COUNT(g.id) count,ROUND(AVG(g.grade),2) average FROM grades g JOIN subjects s ON s.id=g.subject_id JOIN users u ON u.id=g.student_id"+(" WHERE u.class_id=?" if class_id else "")+" GROUP BY s.id ORDER BY s.name",params).fetchall()
+                self.sendj(200,{"students":totals,"grades":{"count":grades["n"],"average":grades["avg_grade"],"good_count":grades["good"] or 0},"attendance":{"count":att["n"],"missed_or_late":att["misses"] or 0},"subjects":[dict(x) for x in by_subject]})
+            elif path=="/api/profile":
+                row=c.execute("SELECT u.username,u.full_name,u.role,u.active,cl.name class_name FROM users u LEFT JOIN classes cl ON cl.id=u.class_id WHERE u.id=?",(u["id"],)).fetchone()
+                labels={"student":"ученик","teacher":"учитель","admin":"администрация","parent":"родитель"}
+                self.sendj(200,{**dict(row),"role_label":labels.get(row["role"],row["role"])})
+            elif path=="/api/progress":
+                qs=parse_qs(urlparse(self.path).query)
+                try:requested=int(qs.get("student_id",["0"])[0] or 0)
+                except ValueError:self.sendj(400,{"error":"Некорректный ID ученика"});return
+                if u["role"]=="student":
+                    sid=u["id"]
+                    if requested and requested!=sid:self.sendj(403,{"error":"Можно просматривать только собственный прогресс"});return
+                elif u["role"]=="parent":
+                    children=c.execute("SELECT st.id,st.full_name FROM parent_links p JOIN users st ON st.id=p.student_id WHERE p.parent_id=? AND st.active=1 ORDER BY st.full_name",(u["id"],)).fetchall()
+                    if not children:self.sendj(200,{"children":[],"student":None,"grades":[],"attendance":{"present":0,"absent":0,"late":0,"excused":0},"homework":{"total":0,"submitted":0,"pending":0,"reviewed":0,"returned":0},"tests":{"completed":0,"average_percent":None},"overall_average":None});return
+                    sid=requested or children[0]["id"]
+                    if sid not in [x["id"] for x in children]:self.sendj(403,{"error":"Нет доступа к данным этого ученика"});return
+                elif u["role"]=="teacher":
+                    sid=requested
+                    if not sid:self.sendj(400,{"error":"Укажите ученика"});return
+                    allowed=c.execute("SELECT 1 FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.id=? AND st.role='student' AND l.teacher_id=? LIMIT 1",(sid,u["id"])).fetchone()
+                    if not allowed:self.sendj(403,{"error":"Ученик не относится к вашим классам"});return
+                    children=[]
+                elif u["role"]=="admin":
+                    sid=requested
+                    if not sid:self.sendj(400,{"error":"Укажите ID ученика"});return
+                    children=[]
+                else:self.sendj(403,{"error":"Недостаточно прав"});return
+                student=c.execute("SELECT id,full_name FROM users WHERE id=? AND role='student' AND active=1",(sid,)).fetchone()
+                if not student:self.sendj(404,{"error":"Ученик не найден"});return
+                grades=c.execute("SELECT s.id subject_id,s.name subject,COUNT(g.id) count,ROUND(AVG(g.grade),2) average FROM grades g JOIN subjects s ON s.id=g.subject_id WHERE g.student_id=? GROUP BY s.id ORDER BY s.name",(sid,)).fetchall()
+                overall=c.execute("SELECT ROUND(AVG(grade),2) FROM grades WHERE student_id=?",(sid,)).fetchone()[0]
+                grade_trend=c.execute("SELECT substr(created_at,1,7) month,COUNT(*) count,ROUND(AVG(grade),2) average FROM grades WHERE student_id=? AND length(created_at)>=7 GROUP BY substr(created_at,1,7) ORDER BY month DESC LIMIT 12",(sid,)).fetchall()
+                grade_trend=list(reversed(grade_trend))
+                term_comparison=c.execute("SELECT subject_id,period,school_year,final_grade FROM term_grades WHERE student_id=? ORDER BY school_year,CASE period WHEN '1 четверть' THEN 1 WHEN '2 четверть' THEN 2 WHEN '3 четверть' THEN 3 WHEN '4 четверть' THEN 4 ELSE 5 END",(sid,)).fetchall()
+                term_comparison_by_subject={}
+                for item in term_comparison:
+                    term_comparison_by_subject.setdefault(str(item['subject_id']),[]).append({"period":item['period'],"school_year":item['school_year'],"grade":item['final_grade']})
+                att=c.execute("SELECT status,COUNT(*) n FROM attendance WHERE student_id=? GROUP BY status",(sid,)).fetchall()
+                attendance={k:0 for k in ("present","absent","late","excused")}
+                attendance.update({x["status"]:x["n"] for x in att})
+                hw=c.execute("SELECT hs.status,COUNT(*) n FROM homework_submissions hs WHERE hs.student_id=? GROUP BY hs.status",(sid,)).fetchall()
+                homework={"total":0,"submitted":0,"pending":0,"reviewed":0,"returned":0}
+                for x in hw:
+                    homework[x["status"]]=x["n"];homework["total"]+=x["n"]
+                attempts=c.execute("SELECT COUNT(*) completed,ROUND(AVG(CASE WHEN total>0 THEN score*100.0/total END),1) average_percent FROM assessment_attempts WHERE student_id=?",(sid,)).fetchone()
+                payload={"student":dict(student),"children":[dict(x) for x in children] if u["role"]=="parent" else [],"grades":[dict(x) for x in grades],"overall_average":overall,"grade_trend":[dict(x) for x in grade_trend],"term_comparison":term_comparison_by_subject,"attendance":attendance,"homework":homework,"tests":{"completed":attempts["completed"],"average_percent":attempts["average_percent"]}}
+                self.sendj(200,payload)
+            elif path=="/api/notifications":
+                qs=parse_qs(urlparse(self.path).query)
+                unread_only=qs.get("unread",["0"])[0] in ("1","true","yes")
+                query="SELECT id,title,body,created_at,is_read FROM notifications WHERE user_id=?"
+                args=[u["id"]]
+                if unread_only: query+=" AND is_read=0"
+                rows=c.execute(query+" ORDER BY id DESC LIMIT 100",args).fetchall()
+                unread=c.execute("SELECT COUNT(*) FROM notifications WHERE user_id=? AND is_read=0",(u["id"],)).fetchone()[0]
+                total=c.execute("SELECT COUNT(*) FROM notifications WHERE user_id=?",(u["id"],)).fetchone()[0]
+                self.sendj(200,{"rows":[dict(x) for x in rows],"unread":unread,"total":total})
+            else:self.sendj(404,{"error":"Маршрут не найден"})
+    def do_POST(self):
+        path=urlparse(self.path).path
+        try:data=self.body()
+        except Exception:self.sendj(400,{"error":"Некорректный запрос"});return
+        if path=="/api/login":
+            with conn() as c:
+                r=c.execute("SELECT * FROM users WHERE username=? AND active=1",(str(data.get("username","")),)).fetchone()
+                if not r or not check_pw(str(data.get("password","")),r["password_hash"]):
+                    self.sendj(401,{"error":"Неверный логин или пароль"});return
+                tok=secrets.token_urlsafe(32);SESSIONS[tok]=r["id"]
+                self.sendj(200,{"token":tok,"user":{"id":r["id"],"full_name":r["full_name"],"role":r["role"]}})
+            return
+        u=self.require()
+        if not u:return
+        try:
+            with conn() as c:
+                if path=="/api/profile/password":
+                    current=str(data.get("current_password",""));new=str(data.get("new_password",""))
+                    row=c.execute("SELECT password_hash FROM users WHERE id=? AND active=1",(u["id"],)).fetchone()
+                    if not row or not check_pw(current,row["password_hash"]):
+                        self.sendj(400,{"error":"Текущий пароль указан неверно"});return
+                    if len(new)<10 or len(new)>128 or new==current:
+                        self.sendj(400,{"error":"Новый пароль должен содержать 10–128 символов и отличаться от текущего"});return
+                    c.execute("UPDATE users SET password_hash=? WHERE id=?",(hash_pw(new),u["id"]))
+                    audit(c,u["id"],"password_changed","Пользователь изменил собственный пароль")
+                    c.commit();self.sendj(200,{"ok":True});return
+                elif path=="/api/notifications/read":
+                    if data.get("notification_id") is not None:
+                        try: notification_id=int(data.get("notification_id"))
+                        except (TypeError,ValueError): self.sendj(400,{"error":"Некорректный ID уведомления"});return
+                        cur=c.execute("UPDATE notifications SET is_read=1 WHERE id=? AND user_id=? AND is_read=0",(notification_id,u["id"]))
+                        if cur.rowcount==0:
+                            exists=c.execute("SELECT 1 FROM notifications WHERE id=? AND user_id=?",(notification_id,u["id"])).fetchone()
+                            if not exists:self.sendj(404,{"error":"Уведомление не найдено"});return
+                        audit(c,u["id"],"notification_marked_read",f"Уведомление {notification_id} отмечено прочитанным")
+                    else:
+                        c.execute("UPDATE notifications SET is_read=1 WHERE user_id=? AND is_read=0",(u["id"],))
+                        audit(c,u["id"],"notifications_marked_read","Все уведомления отмечены прочитанными")
+                    c.commit();self.sendj(200,{"ok":True});return
+                if path=="/api/admin/lessons":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return
+                    action=str(data.get("action","create"))
+                    if action=="delete":
+                        try:lesson_id=int(data.get("lesson_id",0))
+                        except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный ID урока"});return
+                        if not c.execute("SELECT 1 FROM lessons WHERE id=?",(lesson_id,)).fetchone():self.sendj(404,{"error":"Урок не найден"});return
+                        c.execute("DELETE FROM lesson_substitutions WHERE lesson_id=?",(lesson_id,))
+                        c.execute("DELETE FROM lessons WHERE id=?",(lesson_id,))
+                        audit(c,u["id"],"timetable_lesson_deleted",f"lesson_id={lesson_id}")
+                        c.commit();self.sendj(200,{"ok":True});return
+                    if action not in ("create","update"):self.sendj(400,{"error":"Неизвестное действие"});return
+                    try:
+                        class_id=int(data.get("class_id"));subject_id=int(data.get("subject_id"));teacher_id=int(data.get("teacher_id"))
+                        room_id=int(data["room_id"]) if data.get("room_id") not in (None,"") else None
+                        weekday=int(data.get("weekday"));lesson_no=int(data.get("lesson_no"))
+                    except (TypeError,ValueError,KeyError):self.sendj(400,{"error":"Проверьте класс, предмет, учителя, день и номер урока"});return
+                    start=str(data.get("start_time",""));end=str(data.get("end_time",""))
+                    if weekday not in range(5) or lesson_no not in range(1,11) or not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]",start) or not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]",end) or start>=end:
+                        self.sendj(400,{"error":"Укажите будний день, урок 1–10 и корректный интервал времени"});return
+                    if not c.execute("SELECT 1 FROM classes WHERE id=?",(class_id,)).fetchone() or not c.execute("SELECT 1 FROM subjects WHERE id=?",(subject_id,)).fetchone():
+                        self.sendj(400,{"error":"Выбранный класс или предмет не существует"});return
+                    if not c.execute("SELECT 1 FROM users WHERE id=? AND role='teacher' AND active=1",(teacher_id,)).fetchone():
+                        self.sendj(400,{"error":"Выбранный учитель неактивен или не существует"});return
+                    if not c.execute("SELECT 1 FROM teacher_subjects WHERE teacher_id=? AND subject_id=?",(teacher_id,subject_id)).fetchone():
+                        self.sendj(400,{"error":"У учителя не назначена квалификация по этому предмету"});return
+                    if room_id is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(room_id,)).fetchone():
+                        self.sendj(400,{"error":"Кабинет не найден"});return
+                    lesson_id=None
+                    if action=="update":
+                        try:lesson_id=int(data.get("lesson_id",0))
+                        except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный ID урока"});return
+                        if not c.execute("SELECT 1 FROM lessons WHERE id=?",(lesson_id,)).fetchone():self.sendj(404,{"error":"Урок не найден"});return
+                    conflicts=[]
+                    for field,value,label in (("class_id",class_id,"У класса уже есть урок в этом слоте"),("teacher_id",teacher_id,"У учителя уже есть урок в этом слоте")):
+                        q=f"SELECT 1 FROM lessons WHERE {field}=? AND weekday=? AND lesson_no=?";args=[value,weekday,lesson_no]
+                        if lesson_id:q+=" AND id<>?";args.append(lesson_id)
+                        if c.execute(q,args).fetchone():conflicts.append(label)
+                    if room_id is not None:
+                        q="SELECT 1 FROM lessons WHERE room_id=? AND weekday=? AND lesson_no=?";args=[room_id,weekday,lesson_no]
+                        if lesson_id:q+=" AND id<>?";args.append(lesson_id)
+                        if c.execute(q,args).fetchone():conflicts.append("Кабинет уже занят в этом слоте")
+                    if conflicts:self.sendj(409,{"error":"; ".join(conflicts)});return
+                    try:
+                        if action=="create":
+                            cur=c.execute("INSERT INTO lessons(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start_time,end_time) VALUES(?,?,?,?,?,?,?,?)",(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start,end));lesson_id=cur.lastrowid
+                        else:c.execute("UPDATE lessons SET class_id=?,subject_id=?,teacher_id=?,room_id=?,weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?",(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start,end,lesson_id))
+                    except sqlite3.IntegrityError:
+                        self.sendj(409,{"error":"Такой урок уже существует или нарушены ограничения расписания"});return
+                    audit(c,u["id"],"timetable_lesson_"+action,f"lesson_id={lesson_id}; class_id={class_id}; weekday={weekday}; lesson_no={lesson_no}")
+                    c.commit();self.sendj(201 if action=="create" else 200,{"ok":True,"lesson_id":lesson_id});return
+                if path=="/api/admin/classes":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может создавать классы"});return
+                    name=str(data.get("name","")).strip()
+                    if not re.fullmatch(r"[0-9]{1,2}[А-ЯA-ZЁа-яё]{1,2}",name):self.sendj(400,{"error":"Название класса: например, 10Б или 9А"});return
+                    try:c.execute("INSERT INTO classes(name) VALUES(?)",(name,))
+                    except sqlite3.IntegrityError:self.sendj(409,{"error":"Такой класс уже существует"});return
+                    audit(c,u["id"],"class_created",name);c.commit();self.sendj(201,{"ok":True});return
+                elif path=="/api/admin/people":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может создавать пользователей"});return
+                    username=str(data.get("username","")).strip();full_name=str(data.get("full_name","")).strip();role=str(data.get("role",""));password=str(data.get("password",""));raw_class=data.get("class_id")
+                    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,40}",username) or not full_name or len(full_name)>100 or role not in ("student","teacher","parent","admin") or len(password)<10 or len(password)>128:self.sendj(400,{"error":"Проверьте логин, ФИО, роль и пароль (не менее 10 символов)"});return
+                    class_id=int(raw_class) if raw_class not in (None,"") else None
+                    if role!="student":class_id=None
+                    if class_id and not c.execute("SELECT id FROM classes WHERE id=?",(class_id,)).fetchone():self.sendj(400,{"error":"Выбранный класс не найден"});return
+                    try:c.execute("INSERT INTO users(username,full_name,role,class_id,password_hash,active) VALUES(?,?,?,?,?,1)",(username,full_name,role,class_id,hash_pw(password)))
+                    except sqlite3.IntegrityError:self.sendj(409,{"error":"Логин уже занят"});return
+                    new_id=c.execute("SELECT id FROM users WHERE username=?",(username,)).fetchone()[0]
+                    audit(c,u["id"],"user_created",f"user={new_id}; role={role}");c.commit();self.sendj(201,{"ok":True,"user_id":new_id});return
+                elif path=="/api/admin/people/update":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может изменять профили"});return
+                    uid=int(data.get("user_id",0));role=str(data.get("role",""));active=1 if data.get("active") else 0;raw_class=data.get("class_id")
+                    target=c.execute("SELECT id,role FROM users WHERE id=?",(uid,)).fetchone()
+                    if not target or target["role"]!=role or role not in ("student","teacher","parent","admin"):self.sendj(400,{"error":"Пользователь не найден или роль не совпадает"});return
+                    class_id=int(raw_class) if raw_class not in (None,"") else None
+                    if role!="student":class_id=None
+                    if class_id and not c.execute("SELECT id FROM classes WHERE id=?",(class_id,)).fetchone():self.sendj(400,{"error":"Класс не найден"});return
+                    if uid==u["id"] and not active:self.sendj(400,{"error":"Нельзя отключить собственную учётную запись"});return
+                    c.execute("UPDATE users SET class_id=?,active=? WHERE id=?",(class_id,active,uid));audit(c,u["id"],"user_profile_updated",f"user={uid}; active={active}; class={class_id}");c.commit();self.sendj(200,{"ok":True});return
+                if path.startswith("/api/admin/relations/"):
+                    if u["role"]!="admin":self.sendj(403,{"error":"Доступ только для администрации"});return
+                    action=path.rsplit("/",1)[-1]
+                    if action in ("link","unlink"):
+                        pid=int(data.get("parent_id",0));sid=int(data.get("student_id",0))
+                        valid=c.execute("SELECT COUNT(*) FROM users WHERE (id=? AND role='parent' AND active=1) OR (id=? AND role='student' AND active=1)",(pid,sid)).fetchone()[0]
+                        if valid!=2:self.sendj(400,{"error":"Выберите действующего родителя и ученика"});return
+                        if action=="link":
+                            c.execute("INSERT OR IGNORE INTO parent_links(parent_id,student_id) VALUES(?,?)",(pid,sid));audit(c,u["id"],"parent_child_linked",f"parent={pid}; student={sid}")
+                        else:
+                            c.execute("DELETE FROM parent_links WHERE parent_id=? AND student_id=?",(pid,sid));audit(c,u["id"],"parent_child_unlinked",f"parent={pid}; student={sid}")
+                    elif action in ("qualification","unqualification"):
+                        tid=int(data.get("teacher_id",0));subid=int(data.get("subject_id",0))
+                        if not c.execute("SELECT 1 FROM users WHERE id=? AND role='teacher' AND active=1",(tid,)).fetchone() or not c.execute("SELECT 1 FROM subjects WHERE id=?",(subid,)).fetchone():self.sendj(400,{"error":"Выберите действующего учителя и существующий предмет"});return
+                        if action=="qualification":
+                            c.execute("INSERT OR IGNORE INTO teacher_subjects(teacher_id,subject_id) VALUES(?,?)",(tid,subid));audit(c,u["id"],"teacher_qualification_added",f"teacher={tid}; subject={subid}")
+                        else:
+                            used=c.execute("SELECT 1 FROM lessons WHERE teacher_id=? AND subject_id=? LIMIT 1",(tid,subid)).fetchone()
+                            if used:self.sendj(409,{"error":"Нельзя удалить квалификацию: учитель уже ведёт этот предмет в расписании"});return
+                            c.execute("DELETE FROM teacher_subjects WHERE teacher_id=? AND subject_id=?",(tid,subid));audit(c,u["id"],"teacher_qualification_removed",f"teacher={tid}; subject={subid}")
+                    else:self.sendj(404,{"error":"Операция не найдена"});return
+                    c.commit();self.sendj(200,{"ok":True});return
+                if path=="/api/attendance":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Отмечать посещаемость могут учителя и администрация"});return
+                    lid=int(data.get("lesson_id",0));sid=int(data.get("student_id",0));status=str(data.get("status",""));day=date.fromisoformat(str(data.get("attendance_date",""))).isoformat();mins=int(data.get("minutes_late",0));note=str(data.get("note",""))[:250]
+                    lesson=c.execute("SELECT * FROM lessons WHERE id=?",(lid,)).fetchone();student=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student' AND active=1",(sid,)).fetchone()
+                    if not lesson or not student or student["class_id"]!=lesson["class_id"] or status not in ("present","absent","late","excused") or mins<0 or mins>300:self.sendj(400,{"error":"Проверьте урок, ученика и статус"});return
+                    if u["role"]=="teacher":
+                        ok=lesson["teacher_id"]==u["id"] or c.execute("SELECT 1 FROM lesson_substitutions WHERE lesson_id=? AND substitution_date=? AND substitute_teacher_id=?",(lid,day,u["id"])).fetchone()
+                        if not ok:self.sendj(403,{"error":"Можно отмечать только свои уроки или утверждённые замены"});return
+                    if date.fromisoformat(day).weekday()!=lesson["weekday"]:self.sendj(400,{"error":"Дата не соответствует дню недели урока"});return
+                    if status!="late":mins=0
+                    c.execute("INSERT INTO attendance(lesson_id,student_id,attendance_date,status,minutes_late,note,marked_by,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(lesson_id,student_id,attendance_date) DO UPDATE SET status=excluded.status,minutes_late=excluded.minutes_late,note=excluded.note,marked_by=excluded.marked_by,created_at=excluded.created_at",(lid,sid,day,status,mins,note,u["id"],datetime.now().isoformat(timespec="seconds")))
+                    audit(c,u["id"],"attendance_saved",f"lesson={lid}; student={sid}; date={day}; status={status}");c.commit();self.sendj(201,{"ok":True})
+                if path=="/api/term-grades":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Итоговые оценки может утверждать только администрация"});return
+                    sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));period=str(data.get("period",""));year=str(data.get("school_year","" )).strip();grade=int(data.get("final_grade",0));comment=str(data.get("comment",""))[:250]
+                    if not c.execute("SELECT id FROM users WHERE id=? AND role='student' AND active=1",(sid,)).fetchone() or not c.execute("SELECT id FROM subjects WHERE id=?",(subid,)).fetchone() or period not in ("1 четверть","2 четверть","3 четверть","4 четверть","год") or not re.fullmatch(r"20\d{2}/20\d{2}",year) or grade not in range(1,6):self.sendj(400,{"error":"Проверьте ученика, предмет, период, учебный год и оценку"});return
+                    c.execute("INSERT INTO term_grades(student_id,subject_id,period,school_year,final_grade,comment,created_by,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(student_id,subject_id,period,school_year) DO UPDATE SET final_grade=excluded.final_grade,comment=excluded.comment,created_by=excluded.created_by,created_at=excluded.created_at",(sid,subid,period,year,grade,comment,u["id"],datetime.now().isoformat(timespec="seconds")))
+                    audit(c,u["id"],"term_grade_saved",f"student={sid}; subject={subid}; period={period}; year={year}");c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/assessments":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Создавать тесты могут учителя и администрация"});return
+                    title=str(data.get("title"," ")).strip();desc=str(data.get("description","" )).strip();class_id=int(data.get("class_id",u["class_id"] or 0));subject_id=int(data.get("subject_id",0));questions=data.get("questions")
+                    try:max_attempts=int(data.get("max_attempts",1));due=str(data.get("due_at","" )).strip()
+                    except Exception:max_attempts=0;due=""
+                    if not title or len(title)>120 or len(desc)>1000 or not c.execute("SELECT 1 FROM classes WHERE id=?",(class_id,)).fetchone() or not c.execute("SELECT 1 FROM subjects WHERE id=?",(subject_id,)).fetchone() or not isinstance(questions,list) or not 1<=len(questions)<=30 or max_attempts not in range(1,6):self.sendj(400,{"error":"Проверьте название, класс, предмет, 1–30 вопросов и число попыток (1–5)"});return
+                    clean=[]
+                    for q in questions:
+                        if not isinstance(q,dict):self.sendj(400,{"error":"Некорректный вопрос"});return
+                        text=str(q.get("text"," ")).strip();opts=q.get("options");ci=q.get("correct_index")
+                        if not text or len(text)>500 or not isinstance(opts,list) or not 2<=len(opts)<=6 or any(not isinstance(x,str) or not x.strip() or len(x)>200 for x in opts) or not isinstance(ci,int) or ci<0 or ci>=len(opts):self.sendj(400,{"error":"Каждый вопрос должен иметь 2–6 вариантов и правильный вариант"});return
+                        clean.append({"text":text,"options":[x.strip() for x in opts],"correct_index":ci})
+                    if u["role"]=="teacher" and not c.execute("SELECT 1 FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?",(u["id"],class_id,subject_id)).fetchone():self.sendj(403,{"error":"Можно создавать тесты только для своего предмета и класса"});return
+                    if due:
+                        try:datetime.fromisoformat(due)
+                        except ValueError:self.sendj(400,{"error":"Срок должен быть в формате ISO, например 2027-01-15T18:00"});return
+                    now=datetime.now().isoformat(timespec="seconds")
+                    cur=c.execute("INSERT INTO assessments(author_id,class_id,subject_id,title,description,questions_json,due_at,max_attempts,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(u["id"],class_id,subject_id,title,desc,json.dumps(clean,ensure_ascii=False),due,max_attempts,now))
+                    audit(c,u["id"],"assessment_created",f"assessment={cur.lastrowid}; class={class_id}; questions={len(clean)}")
+                    c.commit();self.sendj(201,{"ok":True,"assessment_id":cur.lastrowid});return
+                elif path=="/api/assessments/submit":
+                    if u["role"]!="student":self.sendj(403,{"error":"Тест может проходить только ученик"});return
+                    aid=int(data.get("assessment_id",0));answers=data.get("answers")
+                    a=c.execute("SELECT * FROM assessments WHERE id=? AND class_id=? AND active=1",(aid,u["class_id"])).fetchone()
+                    if not a:self.sendj(404,{"error":"Тест не найден для вашего класса"});return
+                    if a["due_at"] and datetime.now().isoformat(timespec="minutes")>a["due_at"]:self.sendj(400,{"error":"Срок прохождения теста истёк"});return
+                    qs=json.loads(a["questions_json"])
+                    if not isinstance(answers,list) or len(answers)!=len(qs) or any(not isinstance(x,int) or x<0 or x>=len(q["options"]) for x,q in zip(answers,qs)):self.sendj(400,{"error":"Ответьте на каждый вопрос допустимым вариантом"});return
+                    used=c.execute("SELECT COUNT(*) FROM assessment_attempts WHERE assessment_id=? AND student_id=?",(aid,u["id"])).fetchone()[0]
+                    if used>=a["max_attempts"]:self.sendj(409,{"error":"Попытки прохождения закончились"});return
+                    score=sum(1 for answer,q in zip(answers,qs) if answer==q["correct_index"]);now=datetime.now().isoformat(timespec="seconds")
+                    c.execute("INSERT INTO assessment_attempts(assessment_id,student_id,attempt_no,answers_json,score,total,submitted_at) VALUES(?,?,?,?,?,?,?)",(aid,u["id"],used+1,json.dumps(answers),score,len(qs),now))
+                    pct=round(score*100/len(qs));c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",(a["author_id"],"Ученик прошёл тест",f"{u['full_name']}: {a['title']} — {score}/{len(qs)} ({pct}%)",now))
+                    audit(c,u["id"],"assessment_submitted",f"assessment={aid}; score={score}/{len(qs)}")
+                    c.commit();self.sendj(201,{"ok":True,"score":score,"total":len(qs),"percent":pct,"attempt":used+1});return
+                elif path=="/api/homework/submit":
+                    if u["role"]!="student":self.sendj(403,{"error":"Сдавать работу может только ученик"});return
+                    hid=int(data.get("homework_id",0));answer=str(data.get("answer","")).strip()
+                    hw=c.execute("SELECT id,class_id,teacher_id,title FROM homework WHERE id=? AND class_id=?",(hid,u["class_id"])).fetchone()
+                    if not hw:self.sendj(404,{"error":"Задание не найдено для вашего класса"});return
+                    if not answer or len(answer)>5000:self.sendj(400,{"error":"Ответ должен содержать от 1 до 5000 символов"});return
+                    now=datetime.now().isoformat(timespec="seconds")
+                    c.execute("INSERT INTO homework_submissions(homework_id,student_id,answer,submitted_at) VALUES(?,?,?,?) ON CONFLICT(homework_id,student_id) DO UPDATE SET answer=excluded.answer,status='submitted',teacher_comment='',submitted_at=excluded.submitted_at,reviewed_at=NULL",(hid,u["id"],answer,now))
+                    c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",(hw["teacher_id"],"Новая работа ученика",f'{u["full_name"]}: {hw["title"]}',now))
+                    audit(c,u["id"],"homework_submitted",f"homework={hid}");c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/homework/review":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Проверять работы могут учителя и администрация"});return
+                    sid=int(data.get("submission_id",0));status=str(data.get("status",""));comment=str(data.get("teacher_comment","")).strip()
+                    if status not in ("reviewed","returned") or len(comment)>500:self.sendj(400,{"error":"Некорректный результат проверки"});return
+                    row=c.execute("SELECT hs.id,hs.student_id,h.teacher_id,h.title FROM homework_submissions hs JOIN homework h ON h.id=hs.homework_id WHERE hs.id=?",(sid,)).fetchone()
+                    if not row:self.sendj(404,{"error":"Работа не найдена"});return
+                    if u["role"]=="teacher" and row["teacher_id"]!=u["id"]:self.sendj(403,{"error":"Можно проверять только работы по своим заданиям"});return
+                    now=datetime.now().isoformat(timespec="seconds")
+                    c.execute("UPDATE homework_submissions SET status=?,teacher_comment=?,reviewed_at=? WHERE id=?",(status,comment,now,sid))
+                    c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",(row["student_id"],"Домашняя работа проверена",("Работа принята." if status=="reviewed" else "Работа возвращена на доработку.")+((" Комментарий: "+comment) if comment else ""),now))
+                    audit(c,u["id"],"homework_reviewed",f"submission={sid}; status={status}");c.commit();self.sendj(200,{"ok":True})
+                elif path=="/api/grades":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
+                    sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));grade=int(data.get("grade",0))
+                    student=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student'",(sid,)).fetchone()
+                    subject=c.execute("SELECT id FROM subjects WHERE id=?",(subid,)).fetchone()
+                    if not student or not subject or grade not in range(1,6):self.sendj(400,{"error":"Проверьте ученика, предмет и оценку"});return
+                    if u["role"]=="teacher" and not c.execute("SELECT id FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?",(u["id"],student["class_id"],subid)).fetchone():
+                        self.sendj(403,{"error":"Вы можете выставлять оценки только по своему предмету и классу"});return
+                    c.execute("INSERT INTO grades(student_id,teacher_id,subject_id,grade,comment,created_at) VALUES(?,?,?,?,?,?)",
+                              (sid,u["id"],subid,grade,str(data.get("comment",""))[:250],datetime.now().isoformat(timespec="seconds")))
+                    audit(c,u["id"],"grade_added",f"student={sid}; subject={subid}")
+                    c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/homework":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
+                    title=str(data.get("title","")).strip();desc=str(data.get("description","")).strip();due=date.fromisoformat(str(data.get("due_date","")))
+                    subid=int(data.get("subject_id",0));sub=c.execute("SELECT id FROM subjects WHERE id=?",(subid,)).fetchone()
+                    class_id=u["class_id"] or c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
+                    if not title or len(title)>120 or len(desc)>2000 or not sub:self.sendj(400,{"error":"Проверьте поля задания"});return
+                    if u["role"]=="teacher" and not c.execute("SELECT id FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?",(u["id"],class_id,subid)).fetchone():
+                        self.sendj(403,{"error":"Вы можете задавать работу только по своему предмету"});return
+                    c.execute("INSERT INTO homework(teacher_id,class_id,subject_id,title,description,due_date,created_at) VALUES(?,?,?,?,?,?,?)",
+                              (u["id"],class_id,subid,title,desc,due.isoformat(),datetime.now().isoformat(timespec="seconds")))
+                    c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/lesson-changes":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Оформлять и отменять переносы может только администрация"});return
+                    action=str(data.get("action","create"))
+                    if action=="delete":
+                        try:change_id=int(data.get("change_id",0))
+                        except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный номер переноса"});return
+                        row=c.execute("SELECT x.*,l.class_id,l.subject_id,l.teacher_id,s.name subject,cl.name class_name,l.lesson_no FROM lesson_date_changes x JOIN lessons l ON l.id=x.lesson_id JOIN subjects s ON s.id=l.subject_id JOIN classes cl ON cl.id=l.class_id WHERE x.id=?",(change_id,)).fetchone()
+                        if not row:self.sendj(404,{"error":"Перенос не найден"});return
+                        c.execute("DELETE FROM lesson_date_changes WHERE id=?",(change_id,))
+                        now=datetime.now().isoformat(timespec="seconds");body=f"Перенос урока {row['subject']} ({row['class_name']}, {row['lesson_no']}-й урок) на {row['new_date']} отменён."
+                        recipients=c.execute("SELECT id FROM users WHERE active=1 AND (id=? OR (role='student' AND class_id=?) OR id IN (SELECT parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id=?))",(row['teacher_id'],row['class_id'],row['class_id'])).fetchall()
+                        c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(r['id'],"Перенос урока отменён",body,now) for r in recipients if r['id']!=u['id']])
+                        audit(c,u['id'],"lesson_change_cancelled",f"change_id={change_id}");c.commit();self.sendj(200,{"ok":True});return
+                    if action!="create":self.sendj(400,{"error":"Неизвестное действие"});return
+                    try:lesson_id=int(data.get("lesson_id",0));old=date.fromisoformat(str(data.get("original_date",""))).isoformat();new=date.fromisoformat(str(data.get("new_date",""))).isoformat()
+                    except (TypeError,ValueError):self.sendj(400,{"error":"Укажите урок и обе корректные даты"});return
+                    lesson=c.execute("SELECT l.*,cl.name class_name,s.name subject,t.full_name teacher FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id JOIN users t ON t.id=l.teacher_id WHERE l.id=?",(lesson_id,)).fetchone()
+                    if not lesson:self.sendj(404,{"error":"Урок не найден"});return
+                    if date.fromisoformat(old).weekday()!=lesson['weekday'] or old==new:self.sendj(400,{"error":"Исходная дата должна совпадать с днём урока, а новая дата — отличаться"});return
+                    if c.execute("SELECT 1 FROM lesson_date_changes WHERE lesson_id=? AND original_date=?",(lesson_id,old)).fetchone():self.sendj(409,{"error":"Для этого урока на выбранную дату перенос уже оформлен"});return
+                    note=str(data.get("note","" )).strip()[:250];now=datetime.now().isoformat(timespec="seconds")
+                    c.execute("INSERT INTO lesson_date_changes(lesson_id,original_date,new_date,note,changed_by,created_at) VALUES(?,?,?,?,?,?)",(lesson_id,old,new,note,u['id'],now))
+                    body=f"Урок {lesson['subject']} ({lesson['class_name']}, {lesson['lesson_no']}-й урок) перенесён с {old} на {new}."+(" Причина: "+note if note else "")
+                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND (id=? OR (role='student' AND class_id=?) OR id IN (SELECT parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id=?))",(lesson['teacher_id'],lesson['class_id'],lesson['class_id'])).fetchall()
+                    c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(r['id'],"Изменение расписания",body,now) for r in recipients if r['id']!=u['id']])
+                    audit(c,u['id'],"lesson_date_changed",f"lesson_id={lesson_id}; old={old}; new={new}");c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/events":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
+                    action=str(data.get("action","create"));
+                    try:event_id=int(data.get("event_id",0)) if action in ("update","delete") else 0
+                    except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный номер события"});return
+                    if action not in ("create","update","delete"):self.sendj(400,{"error":"Неизвестное действие"});return
+                    existing=c.execute("SELECT id,author_id FROM school_events WHERE id=?",(event_id,)).fetchone() if event_id else None
+                    if action in ("update","delete"):
+                        if not existing:self.sendj(404,{"error":"Событие не найдено"});return
+                        if u["role"]!="admin" and existing["author_id"]!=u["id"]:self.sendj(403,{"error":"Можно изменять только собственные события"});return
+                    if action=="delete":
+                        c.execute("DELETE FROM school_events WHERE id=?",(event_id,));audit(c,u["id"],"school_event_deleted",f"event_id={event_id}");c.commit();self.sendj(200,{"ok":True});return
+                    title=str(data.get("title","")).strip();desc=str(data.get("description","")).strip();kind=str(data.get("event_type","event"))
+                    try:event_date=date.fromisoformat(str(data.get("event_date",""))).isoformat()
+                    except ValueError:self.sendj(400,{"error":"Укажите корректную дату события"});return
+                    if not title or len(title)>120 or len(desc)>1500 or kind not in ("event","exam","holiday"):self.sendj(400,{"error":"Проверьте название, описание и тип события"});return
+                    if action=="create":
+                        cur=c.execute("INSERT INTO school_events(author_id,title,description,event_date,event_type,audience,created_at) VALUES(?,?,?,?,?,?,?)",(u["id"],title,desc,event_date,kind,"all",datetime.now().isoformat(timespec="seconds")));event_id=cur.lastrowid
+                        audit(c,u["id"],"school_event_created",f"event_id={event_id}; type={kind}; date={event_date}")
+                        notice_title="Новое событие в школьном календаре"
+                    else:
+                        c.execute("UPDATE school_events SET title=?,description=?,event_date=?,event_type=? WHERE id=?",(title,desc,event_date,kind,event_id))
+                        audit(c,u["id"],"school_event_updated",f"event_id={event_id}; type={kind}; date={event_date}")
+                        notice_title="Изменение школьного календаря"
+                    notice_body=f"{title} · {event_date}"
+                    c.execute("INSERT INTO notifications(user_id,title,body,created_at,is_read) SELECT id,?,?,?,0 FROM users WHERE active=1 AND id<>?",(notice_title,notice_body,datetime.now().isoformat(timespec="seconds"),u["id"]))
+                    c.commit();self.sendj(201 if action=="create" else 200,{"ok":True,"event_id":event_id})
+                elif path=="/api/materials":
+                    if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
+                    title=str(data.get("title","")).strip();desc=str(data.get("description","")).strip();url=str(data.get("resource_url","")).strip()
+                    subid=int(data.get("subject_id",0));sub=c.execute("SELECT id FROM subjects WHERE id=?",(subid,)).fetchone()
+                    class_id=u["class_id"] or c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
+                    if not title or len(title)>120 or len(desc)>500 or not sub or not url.startswith("https://") or len(url)>1000:
+                        self.sendj(400,{"error":"Нужны название, предмет и безопасная ссылка https://"});return
+                    if u["role"]=="teacher" and not c.execute("SELECT id FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?",(u["id"],class_id,subid)).fetchone():
+                        self.sendj(403,{"error":"Можно добавлять материалы только по своему предмету"});return
+                    c.execute("INSERT INTO learning_materials(author_id,class_id,subject_id,title,description,resource_url,created_at) VALUES(?,?,?,?,?,?,?)",
+                              (u["id"],class_id,subid,title,desc,url,datetime.now().isoformat(timespec="seconds")))
+                    c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/messages":
+                    peer=int(data.get("peer_id",0));body=str(data.get("body","")).strip()
+                    allowed={"student":["teacher","admin"],"parent":["teacher","admin"],
+                             "teacher":["student","parent","admin"],"admin":["student","teacher","parent"]}
+                    target=c.execute("SELECT id,role FROM users WHERE id=? AND active=1",(peer,)).fetchone()
+                    if not target or target["role"] not in allowed.get(u["role"],[]):
+                        self.sendj(403,{"error":"Нельзя отправить сообщение этому пользователю"});return
+                    if not body or len(body)>2000:self.sendj(400,{"error":"Сообщение должно содержать от 1 до 2000 символов"});return
+                    now=datetime.now().isoformat(timespec="seconds")
+                    c.execute("INSERT INTO direct_messages(sender_id,recipient_id,body,created_at) VALUES(?,?,?,?)",(u["id"],peer,body,now))
+                    c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
+                              (peer,"Новое сообщение",f"Новое сообщение от {u['full_name']}",now))
+                    audit(c,u["id"],"message_sent",f"recipient={peer}")
+                    c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/announcements":
+                    if u["role"] not in ("admin","teacher"):self.sendj(403,{"error":"Публиковать объявления могут учителя и администрация"});return
+                    title=str(data.get("title","")).strip();body=str(data.get("body","")).strip()
+                    audience=str(data.get("audience","all"))
+                    if not title or len(title)>120 or not body or len(body)>5000 or audience not in ("all","student","parent","teacher"):
+                        self.sendj(400,{"error":"Проверьте заголовок, текст и аудиторию объявления"});return
+                    now=datetime.now().isoformat(timespec="seconds")
+                    c.execute("INSERT INTO announcements(author_id,title,body,audience,created_at) VALUES(?,?,?,?,?)",(u["id"],title,body,audience,now))
+                    roles=["student","teacher","admin","parent"] if audience=="all" else [audience]
+                    marks=",".join("?" for _ in roles)
+                    recipients=c.execute(f"SELECT id FROM users WHERE active=1 AND role IN ({marks})",roles).fetchall()
+                    for rec in recipients:
+                        if rec["id"]!=u["id"]:
+                            c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",(rec["id"],"Новое школьное объявление",title,now))
+                    audit(c,u["id"],"announcement_published",title[:100])
+                    c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/logout":
+                    SESSIONS.pop(self.headers.get("Authorization","").removeprefix("Bearer ").strip(),None);self.sendj(200,{"ok":True})
+                elif path=="/api/absence":
+                    if u["role"]!="teacher":self.sendj(403,{"error":"Заявку может отправить только учитель"});return
+                    day=date.fromisoformat(str(data.get("absence_date","")))
+                    if day<date.today():self.sendj(400,{"error":"Дата не может быть в прошлом"});return
+                    ids=data.get("lesson_ids",[])
+                    if not isinstance(ids,list) or not ids:self.sendj(400,{"error":"Выберите хотя бы один урок"});return
+                    valid=[]
+                    for raw in ids:
+                        lid=int(raw)
+                        lesson=c.execute("SELECT id FROM lessons WHERE id=? AND teacher_id=?",(lid,u["id"])).fetchone()
+                        if not lesson:self.sendj(403,{"error":"Выбран урок, который не относится к вашему расписанию"});return
+                        valid.append(str(lid))
+                    cur=c.execute("INSERT INTO absence_requests(teacher_id,absence_date,lesson_ids,note,created_at) VALUES(?,?,?,?,?)",
+                      (u["id"],day.isoformat(),",".join(valid),str(data.get("note",""))[:400],datetime.now().isoformat(timespec="seconds")))
+                    rid=cur.lastrowid
+                    admins=c.execute("SELECT id FROM users WHERE role='admin' AND active=1").fetchall()
+                    for a in admins:
+                        c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
+                          (a["id"],"Новая заявка об отсутствии",f'{u["full_name"]}: {day.isoformat()}, уроки {", ".join(valid)}',datetime.now().isoformat(timespec="seconds")))
+                    audit(c,u["id"],"absence_submitted",f"request={rid}")
+                    c.commit();self.sendj(201,{"ok":True})
+                elif path=="/api/approve":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может утверждать замену"});return
+                    rid=int(data["request_id"]);pid=int(data["proposal_id"])
+                    req=c.execute("SELECT * FROM absence_requests WHERE id=? AND status='pending'",(rid,)).fetchone()
+                    prop=c.execute("SELECT * FROM substitutions WHERE id=? AND absence_request_id=? AND status='proposed'",(pid,rid)).fetchone()
+                    if not req or not prop:self.sendj(404,{"error":"Заявка или предложение уже обработаны"});return
+                    c.execute("UPDATE substitutions SET status='approved',approved_by=? WHERE id=?",(u["id"],pid))
+                    # Замена действует только на календарную дату; постоянное расписание не меняется.
+                    c.execute("INSERT INTO lesson_substitutions(lesson_id,substitution_date,substitute_teacher_id,approved_by,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id,substitution_date) DO UPDATE SET substitute_teacher_id=excluded.substitute_teacher_id,approved_by=excluded.approved_by,created_at=excluded.created_at",(prop["lesson_id"],req["absence_date"],prop["substitute_teacher_id"],u["id"],datetime.now().isoformat(timespec="seconds")))
+                    remaining=c.execute("SELECT COUNT(*) FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,)).fetchone()[0]
+                    if remaining==0:c.execute("UPDATE absence_requests SET status='approved',reviewed_by=? WHERE id=?",(u["id"],rid))
+                    recipients=c.execute("SELECT id FROM users WHERE role IN ('student','parent','teacher') AND active=1").fetchall()
+                    subname=c.execute("SELECT full_name FROM users WHERE id=?",(prop["substitute_teacher_id"],)).fetchone()["full_name"]
+                    for rec in recipients:
+                        c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
+                          (rec["id"],"Обновление расписания",f"Утверждена замена учителя: {subname}. Проверьте расписание.",datetime.now().isoformat(timespec="seconds")))
+                    audit(c,u["id"],"substitution_approved",f"request={rid}; proposal={pid}")
+                    c.commit();self.sendj(200,{"ok":True})
+                elif path=="/api/reject":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может отклонять заявки"});return
+                    rid=int(data["request_id"])
+                    cur=c.execute("UPDATE absence_requests SET status='rejected',reviewed_by=? WHERE id=? AND status='pending'",(u["id"],rid))
+                    if not cur.rowcount:self.sendj(404,{"error":"Заявка не найдена или уже обработана"});return
+                    c.execute("DELETE FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,))
+                    audit(c,u["id"],"absence_rejected",f"request={rid}")
+                    c.commit();self.sendj(200,{"ok":True})
+                else:self.sendj(404,{"error":"Маршрут не найден"})
+        except (ValueError,KeyError,TypeError):
+            self.sendj(400,{"error":"Проверьте введённые данные"})
+    def log_message(self,fmt,*args):print("[YaSchool]",fmt%args)
+
+def generate_proposals():
+    """Подбирает педагогов с нужной квалификацией и без совпадающего урока.
+    Нагрузка считается по числу назначенных уроков; при равенстве — по имени.
+    """
+    with conn() as c:
+        pending=c.execute("SELECT * FROM absence_requests WHERE status='pending'").fetchall()
+        for req in pending:
+            for raw in req["lesson_ids"].split(","):
+                if not raw:continue
+                lid=int(raw)
+                if c.execute("SELECT id FROM substitutions WHERE absence_request_id=? AND lesson_id=?",(req["id"],lid)).fetchone():continue
+                lesson=c.execute("SELECT * FROM lessons WHERE id=?",(lid,)).fetchone()
+                if not lesson:continue
+                candidates=c.execute("""SELECT u.id,u.full_name,COUNT(l2.id) load_count
+                  FROM users u JOIN teacher_subjects ts ON ts.teacher_id=u.id
+                  LEFT JOIN lessons l2 ON l2.teacher_id=u.id
+                    AND l2.weekday=? AND l2.lesson_no=?
+                  WHERE u.role='teacher' AND u.active=1 AND ts.subject_id=?
+                    AND u.id<>?
+                    AND NOT EXISTS (SELECT 1 FROM lesson_substitutions zs JOIN lessons zl ON zl.id=zs.lesson_id WHERE zs.substitute_teacher_id=u.id AND zs.substitution_date=? AND zl.weekday=? AND zl.lesson_no=?)
+                  GROUP BY u.id,u.full_name
+                  HAVING COUNT(l2.id)=0
+                  ORDER BY (SELECT COUNT(*) FROM lessons lx WHERE lx.teacher_id=u.id),u.full_name""",
+                  (lesson["weekday"],lesson["lesson_no"],lesson["subject_id"],req["teacher_id"],req["absence_date"],lesson["weekday"],lesson["lesson_no"])).fetchall()
+                if candidates:
+                    c.execute("INSERT OR IGNORE INTO substitutions(absence_request_id,lesson_id,substitute_teacher_id,status,created_at) VALUES(?,?,?,'proposed',?)",
+                      (req["id"],lid,candidates[0]["id"],datetime.now().isoformat(timespec="seconds")))
+        c.commit()
+
+if __name__=="__main__":
+    init_db()
+    generate_proposals()
+    print(f"YaSchool 19.0: http://{HOST}:{PORT}")
+    print("Демо: admin1, teacher1, teacher2, teacher3 / пароль school123")
+    try:ThreadingHTTPServer((HOST,PORT),Handler).serve_forever()
+    except KeyboardInterrupt:print("Сервер остановлен.")
