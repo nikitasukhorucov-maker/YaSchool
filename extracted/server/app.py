@@ -20,6 +20,7 @@ LOGIN_FAILURES = defaultdict(deque)
 LOGIN_LIMIT = 8
 LOGIN_WINDOW_SECONDS = 300
 SESSION_TTL_SECONDS = 12 * 60 * 60
+DEMO_MODE = os.environ.get('YASCHOOL_DEMO_MODE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 
 class ClosingConnection(sqlite3.Connection):
     """Close SQLite connections after a `with conn()` block."""
@@ -182,71 +183,82 @@ def init_db():
           created_at TEXT NOT NULL
         );
         """)
-        c.execute("INSERT OR IGNORE INTO classes(name) VALUES('9А')")
-        cid = c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
-        users = [
-          ("student1","Александр Иванов","student",cid,"school123"),
-          ("student2","Мария Смирнова","student",cid,"school123"),
-          ("teacher1","Ирина Орлова","teacher",None,"school123"),
-          ("teacher2","Николай Белов","teacher",None,"school123"),
-          ("teacher3","Анна Кузнецова","teacher",None,"school123"),
-          ("admin1","Елена Смирнова","admin",None,"school123"),
-          ("parent1","Родитель Александра","parent",None,"school123")]
-        for u in users:
-            c.execute("INSERT OR IGNORE INTO users(username,full_name,role,class_id,password_hash) VALUES(?,?,?,?,?)",
-                      (u[0],u[1],u[2],u[3],hash_pw(u[4])))
-        ids={r["username"]:r["id"] for r in c.execute("SELECT id,username FROM users")}
-        for s in ["Математика","Русский язык","История","Английский язык","Физика"]:
-            c.execute("INSERT OR IGNORE INTO subjects(name) VALUES(?)",(s,))
-        for r in ["108","214","305","401"]:
-            c.execute("INSERT OR IGNORE INTO rooms(name) VALUES(?)",(r,))
-        subs={r["name"]:r["id"] for r in c.execute("SELECT * FROM subjects")}
-        rooms={r["name"]:r["id"] for r in c.execute("SELECT * FROM rooms")}
-        # Педагогические квалификации для демо-алгоритма.
-        for teacher, subjects in {
-          "teacher1":["Математика","Английский язык"],
-          "teacher2":["Русский язык","История","Физика"],
-          "teacher3":["Математика","История"]
-        }.items():
-            for s in subjects:
-                c.execute("INSERT OR IGNORE INTO teacher_subjects VALUES(?,?)",(ids[teacher],subs[s]))
-        if c.execute("SELECT COUNT(*) FROM lessons").fetchone()[0]==0:
-            demo=[
-              (0,1,"Математика","teacher1","214","08:30","09:15"),
-              (0,2,"Русский язык","teacher2","108","09:25","10:10"),
-              (0,3,"История","teacher2","305","10:30","11:15"),
-              (1,1,"Английский язык","teacher1","214","08:30","09:15"),
-              (1,2,"Физика","teacher2","401","09:25","10:10"),
-              (2,1,"Математика","teacher1","214","08:30","09:15"),
-              (2,2,"История","teacher2","305","09:25","10:10"),
-              (3,1,"Русский язык","teacher2","108","08:30","09:15"),
-              (3,2,"Физика","teacher2","401","09:25","10:10"),
-              (4,1,"Английский язык","teacher1","214","08:30","09:15")]
-            for wd,no,s,t,r,st,en in demo:
-                c.execute("""INSERT OR IGNORE INTO lessons(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start_time,end_time)
-                VALUES(?,?,?,?,?,?,?,?)""",(cid,subs[s],ids[t],rooms[r],wd,no,st,en))
-        # Демо-связь родителя с ребёнком.
-        c.execute("INSERT OR IGNORE INTO parent_links(parent_id,student_id) VALUES(?,?)",(ids["parent1"],ids["student1"]))
-        if c.execute("SELECT COUNT(*) FROM announcements").fetchone()[0] == 0:
-            admin_id = ids["admin1"]
-            c.execute("INSERT INTO announcements(author_id,title,body,audience,created_at) VALUES(?,?,?,?,?)",
-                      (admin_id,"Добро пожаловать в YaSchool","Это демонстрационное школьное объявление. Здесь администрация публикует важные новости.","all",datetime.now().isoformat(timespec="seconds")))
-        if c.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0:
-            for username, subject, value, teacher in [
-                ("student1","Математика",5,"teacher1"),("student1","Русский язык",4,"teacher2"),
-                ("student2","История",5,"teacher2"),("student2","Английский язык",4,"teacher1")]:
-                sid=c.execute("SELECT id FROM users WHERE username=?",(username,)).fetchone()[0]
-                subid=c.execute("SELECT id FROM subjects WHERE name=?",(subject,)).fetchone()[0]
-                tid=c.execute("SELECT id FROM users WHERE username=?",(teacher,)).fetchone()[0]
-                c.execute("INSERT INTO grades(student_id,teacher_id,subject_id,grade,comment,created_at) VALUES(?,?,?,?,?,?)",
-                          (sid,tid,subid,value,"Демонстрационная оценка",datetime.now().isoformat(timespec="seconds")))
-        if c.execute("SELECT COUNT(*) FROM homework").fetchone()[0] == 0:
-            tid=ids["teacher1"]; subid=subs["Математика"]
-            c.execute("INSERT INTO homework(teacher_id,class_id,subject_id,title,description,due_date,created_at) VALUES(?,?,?,?,?,?,?)",
-                      (tid,cid,subid,"Повторение темы","Решить задания из учебника (демо-задание).","2027-01-15",datetime.now().isoformat(timespec="seconds")))
-        if c.execute("SELECT COUNT(*) FROM school_events").fetchone()[0] == 0:
-            c.execute("INSERT INTO school_events(author_id,title,description,event_date,event_type,audience,created_at) VALUES(?,?,?,?,?,?,?)",
-                      (ids["admin1"],"Школьный день открытых дверей","Демонстрационное событие календаря.","2027-02-10","event","all",datetime.now().isoformat(timespec="seconds")))
+        if DEMO_MODE:
+            c.execute("INSERT OR IGNORE INTO classes(name) VALUES('9А')")
+            cid = c.execute("SELECT id FROM classes WHERE name='9А'").fetchone()[0]
+            users = [
+              ("student1","Александр Иванов","student",cid,"school123"),
+              ("student2","Мария Смирнова","student",cid,"school123"),
+              ("teacher1","Ирина Орлова","teacher",None,"school123"),
+              ("teacher2","Николай Белов","teacher",None,"school123"),
+              ("teacher3","Анна Кузнецова","teacher",None,"school123"),
+              ("admin1","Елена Смирнова","admin",None,"school123"),
+              ("parent1","Родитель Александра","parent",None,"school123")]
+            for u in users:
+                c.execute("INSERT OR IGNORE INTO users(username,full_name,role,class_id,password_hash) VALUES(?,?,?,?,?)",
+                          (u[0],u[1],u[2],u[3],hash_pw(u[4])))
+            ids={r["username"]:r["id"] for r in c.execute("SELECT id,username FROM users")}
+            for s in ["Математика","Русский язык","История","Английский язык","Физика"]:
+                c.execute("INSERT OR IGNORE INTO subjects(name) VALUES(?)",(s,))
+            for r in ["108","214","305","401"]:
+                c.execute("INSERT OR IGNORE INTO rooms(name) VALUES(?)",(r,))
+            subs={r["name"]:r["id"] for r in c.execute("SELECT * FROM subjects")}
+            rooms={r["name"]:r["id"] for r in c.execute("SELECT * FROM rooms")}
+            # Педагогические квалификации для демо-алгоритма.
+            for teacher, subjects in {
+              "teacher1":["Математика","Английский язык"],
+              "teacher2":["Русский язык","История","Физика"],
+              "teacher3":["Математика","История"]
+            }.items():
+                for s in subjects:
+                    c.execute("INSERT OR IGNORE INTO teacher_subjects VALUES(?,?)",(ids[teacher],subs[s]))
+            if c.execute("SELECT COUNT(*) FROM lessons").fetchone()[0]==0:
+                demo=[
+                  (0,1,"Математика","teacher1","214","08:30","09:15"),
+                  (0,2,"Русский язык","teacher2","108","09:25","10:10"),
+                  (0,3,"История","teacher2","305","10:30","11:15"),
+                  (1,1,"Английский язык","teacher1","214","08:30","09:15"),
+                  (1,2,"Физика","teacher2","401","09:25","10:10"),
+                  (2,1,"Математика","teacher1","214","08:30","09:15"),
+                  (2,2,"История","teacher2","305","09:25","10:10"),
+                  (3,1,"Русский язык","teacher2","108","08:30","09:15"),
+                  (3,2,"Физика","teacher2","401","09:25","10:10"),
+                  (4,1,"Английский язык","teacher1","214","08:30","09:15")]
+                for wd,no,s,t,r,st,en in demo:
+                    c.execute("""INSERT OR IGNORE INTO lessons(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start_time,end_time)
+                    VALUES(?,?,?,?,?,?,?,?)""",(cid,subs[s],ids[t],rooms[r],wd,no,st,en))
+            # Демо-связь родителя с ребёнком.
+            c.execute("INSERT OR IGNORE INTO parent_links(parent_id,student_id) VALUES(?,?)",(ids["parent1"],ids["student1"]))
+            if c.execute("SELECT COUNT(*) FROM announcements").fetchone()[0] == 0:
+                admin_id = ids["admin1"]
+                c.execute("INSERT INTO announcements(author_id,title,body,audience,created_at) VALUES(?,?,?,?,?)",
+                          (admin_id,"Добро пожаловать в YaSchool","Это демонстрационное школьное объявление. Здесь администрация публикует важные новости.","all",datetime.now().isoformat(timespec="seconds")))
+            if c.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0:
+                for username, subject, value, teacher in [
+                    ("student1","Математика",5,"teacher1"),("student1","Русский язык",4,"teacher2"),
+                    ("student2","История",5,"teacher2"),("student2","Английский язык",4,"teacher1")]:
+                    sid=c.execute("SELECT id FROM users WHERE username=?",(username,)).fetchone()[0]
+                    subid=c.execute("SELECT id FROM subjects WHERE name=?",(subject,)).fetchone()[0]
+                    tid=c.execute("SELECT id FROM users WHERE username=?",(teacher,)).fetchone()[0]
+                    c.execute("INSERT INTO grades(student_id,teacher_id,subject_id,grade,comment,created_at) VALUES(?,?,?,?,?,?)",
+                              (sid,tid,subid,value,"Демонстрационная оценка",datetime.now().isoformat(timespec="seconds")))
+            if c.execute("SELECT COUNT(*) FROM homework").fetchone()[0] == 0:
+                tid=ids["teacher1"]; subid=subs["Математика"]
+                c.execute("INSERT INTO homework(teacher_id,class_id,subject_id,title,description,due_date,created_at) VALUES(?,?,?,?,?,?,?)",
+                          (tid,cid,subid,"Повторение темы","Решить задания из учебника (демо-задание).","2027-01-15",datetime.now().isoformat(timespec="seconds")))
+            if c.execute("SELECT COUNT(*) FROM school_events").fetchone()[0] == 0:
+                c.execute("INSERT INTO school_events(author_id,title,description,event_date,event_type,audience,created_at) VALUES(?,?,?,?,?,?,?)",
+                          (ids["admin1"],"Школьный день открытых дверей","Демонстрационное событие календаря.","2027-02-10","event","all",datetime.now().isoformat(timespec="seconds")))
+    
+        else:
+            admin_username = os.environ.get("YASCHOOL_ADMIN_USERNAME", "").strip()
+            admin_password = os.environ.get("YASCHOOL_ADMIN_PASSWORD", "")
+            admin_name = os.environ.get("YASCHOOL_ADMIN_FULL_NAME", "").strip()
+            if admin_username and admin_password and admin_name:
+                existing = c.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()
+                if not existing:
+                    c.execute("INSERT INTO users(username,full_name,role,password_hash) VALUES(?,?, 'admin', ?)",
+                              (admin_username, admin_name, hash_pw(admin_password)))
         c.commit()
 
 def user_from_token(handler):
