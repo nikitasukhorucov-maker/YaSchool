@@ -1038,7 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
                 qs=parse_qs(urlparse(self.path).query)
                 try: day=date.fromisoformat(qs.get("date",[date.today().isoformat()])[0]).isoformat()
                 except ValueError:self.sendj(400,{"error":"Некорректная дата"});return
-                lesson_id=int(qs.get("lesson_id",["0"])[0] or 0)
+                try:lesson_id=int(qs.get("lesson_id",["0"])[0] or 0)
+                except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный номер урока"});return
                 baseq="SELECT a.*,st.full_name student,l.lesson_no,s.name subject FROM attendance a JOIN users st ON st.id=a.student_id JOIN lessons l ON l.id=a.lesson_id JOIN subjects s ON s.id=l.subject_id WHERE a.attendance_date=?"
                 args=[day]
                 if u["role"] in ("teacher","admin"):
@@ -1272,7 +1273,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:self.sendj(403,{"error":"Раздел тестирования недоступен"})
             elif path=="/api/assessments/attempts":
                 if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
-                aid=int(parse_qs(urlparse(self.path).query).get("assessment_id",["0"])[0])
+                try:aid=int(parse_qs(urlparse(self.path).query).get("assessment_id",["0"])[0])
+                except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный идентификатор теста"});return
                 q="""SELECT t.id,t.attempt_no,t.score,t.total,t.submitted_at,u.full_name student
                   FROM assessment_attempts t JOIN assessments a ON a.id=t.assessment_id JOIN users u ON u.id=t.student_id WHERE a.id=?"""
                 args=[aid]
@@ -1281,7 +1283,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.sendj(200,{"rows":[dict(r) for r in c.execute(q,args).fetchall()]})
             elif path=="/api/analytics":
                 if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Аналитика доступна учителям и администрации"});return
-                class_id=int(parse_qs(urlparse(self.path).query).get("class_id",["0"])[0])
+                try:class_id=int(parse_qs(urlparse(self.path).query).get("class_id",["0"])[0])
+                except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный идентификатор класса"});return
                 if u["role"]=="teacher":
                     owned=c.execute("SELECT DISTINCT class_id FROM lessons WHERE teacher_id=?",(u["id"],)).fetchall()
                     allowed=[x[0] for x in owned]
