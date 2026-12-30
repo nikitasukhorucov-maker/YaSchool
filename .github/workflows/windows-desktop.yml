@@ -1,0 +1,34 @@
+name: Build YaSchool for Windows
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows-desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Publish Windows app
+        run: dotnet publish windows/YaSchool.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+      - name: Include Russian instructions
+        shell: pwsh
+        run: Copy-Item windows/README_RU.md publish/README_RU.md
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: YaSchool-Windows-x64
+          path: publish/**
+          if-no-files-found: error
+          retention-days: 30
