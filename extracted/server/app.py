@@ -1452,28 +1452,24 @@ class Handler(BaseHTTPRequestHandler):
                     rows=[dict(x) for x in c.execute("""SELECT l.id,l.class_id,l.subject_id,l.teacher_id,l.room_id,l.weekday,l.lesson_no,l.start_time,l.end_time,
                         cl.name class_name,s.name subject FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id""").fetchall()]
                     if not rows:self.sendj(400,{"error":"Сначала внесите недельную нагрузку классов и назначьте квалификацию учителям."});return
-                    weekly={1:21,2:23,3:23,4:23,5:29,6:30,7:32,8:33,9:33,10:34,11:34}
+                    weekly={1:25,2:25,3:25,4:25,5:35,6:35,7:35,8:35,9:40,10:40,11:40}
                     by_class=defaultdict(list)
                     for x in rows:by_class[x["class_id"]].append(x)
                     for cid,items in by_class.items():
                         grade=class_grade(items[0]["class_name"])
                         if len(items)>weekly.get(grade,34):
                             self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: {len(items)} уроков превышают недельный максимум для пятидневки ({weekly.get(grade,34)}).'});return
-                        if grade==1:
-                            daily_min,daily_max=(3,3) if date.today().month in (9,10) else (4,4)
-                        elif grade<=4: daily_min,daily_max=4,5
+                        if grade<=4: daily_min,daily_max=4,5
                         elif grade<=8: daily_min,daily_max=5,7
-                        else: daily_min,daily_max=6,7
+                        else: daily_min,daily_max=7,8
                         if len(items)<daily_min*5:
                             self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: для равномерного распределения нужно не менее {daily_min*5} уроков в неделю (сейчас {len(items)}). Добавьте недостающие уроки.'});return
                         daily=defaultdict(list)
                         for x in items:daily[x["weekday"]].append(x)
-                        base=3 if grade==1 and date.today().month in (9,10) else (4 if grade==1 else (5 if grade<=4 else (6 if grade<=6 else 7)))
+                        daily_max=5 if grade<=4 else (7 if grade<=8 else 8)
                         over=[]
                         for day,lessons in daily.items():
-                            if len(lessons)>base:
-                                ordered=sorted(lessons,key=lambda z:z["lesson_no"])
-                                if len(lessons)!=base+1 or grade==1 or "физ" not in ordered[-1]["subject"].lower():over.append(day)
+                            if len(lessons)>daily_max: over.append(day)
                         if over:
                             self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: превышено допустимое число уроков в день. Проверьте нагрузку.'});return
                     cfgrow=c.execute("SELECT * FROM timetable_settings WHERE id=1").fetchone()
@@ -1502,11 +1498,9 @@ class Handler(BaseHTTPRequestHandler):
                             days=defaultdict(list)
                             for z in items:days[z["weekday"]].append(z)
                             grade=class_grade(items[0]["class_name"])
-                            if grade==1:
-                                daily_min,daily_max=(3,3) if date.today().month in (9,10) else (4,4)
-                            elif grade<=4: daily_min,daily_max=4,5
+                            if grade<=4: daily_min,daily_max=4,5
                             elif grade<=8: daily_min,daily_max=5,7
-                            else: daily_min,daily_max=6,7
+                            else: daily_min,daily_max=7,8
                             daycounts=[]
                             for day in range(5):
                                 arr=sorted(days[day],key=lambda q:q["lesson_no"]);daycounts.append(len(arr))
