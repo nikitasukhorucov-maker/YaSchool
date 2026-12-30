@@ -1713,15 +1713,22 @@ class Handler(BaseHTTPRequestHandler):
                     audit(c,u["id"],"attendance_saved",f"lesson={lid}; student={sid}; date={day}; status={status}");c.commit();self.sendj(201,{"ok":True});return
                 if path=="/api/term-grades":
                     if u["role"]!="admin":self.sendj(403,{"error":"Итоговые оценки может утверждать только администрация"});return
-                    sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));period=str(data.get("period",""));year=str(data.get("school_year","" )).strip();grade=int(data.get("final_grade",0));comment=str(data.get("comment",""))[:250]
+                    try:
+                        sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));grade=int(data.get("final_grade",0))
+                    except (TypeError,ValueError):
+                        self.sendj(400,{"error":"Проверьте ученика, предмет и итоговую оценку"});return
+                    period=str(data.get("period",""));year=str(data.get("school_year","" )).strip();comment=str(data.get("comment",""))[:250]
                     if not c.execute("SELECT id FROM users WHERE id=? AND role='student' AND active=1",(sid,)).fetchone() or not c.execute("SELECT id FROM subjects WHERE id=?",(subid,)).fetchone() or period not in ("1 четверть","2 четверть","3 четверть","4 четверть","год") or not re.fullmatch(r"20\d{2}/20\d{2}",year) or grade not in range(1,6):self.sendj(400,{"error":"Проверьте ученика, предмет, период, учебный год и оценку"});return
                     c.execute("INSERT INTO term_grades(student_id,subject_id,period,school_year,final_grade,comment,created_by,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(student_id,subject_id,period,school_year) DO UPDATE SET final_grade=excluded.final_grade,comment=excluded.comment,created_by=excluded.created_by,created_at=excluded.created_at",(sid,subid,period,year,grade,comment,u["id"],datetime.now().isoformat(timespec="seconds")))
                     audit(c,u["id"],"term_grade_saved",f"student={sid}; subject={subid}; period={period}; year={year}");c.commit();self.sendj(201,{"ok":True})
                 elif path=="/api/assessments":
                     if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Создавать тесты могут учителя и администрация"});return
-                    title=str(data.get("title"," ")).strip();desc=str(data.get("description","" )).strip();class_id=int(data.get("class_id",u["class_id"] or 0));subject_id=int(data.get("subject_id",0));questions=data.get("questions")
-                    try:max_attempts=int(data.get("max_attempts",1));due=str(data.get("due_at","" )).strip()
-                    except Exception:max_attempts=0;due=""
+                    title=str(data.get("title"," ")).strip();desc=str(data.get("description","" )).strip();questions=data.get("questions")
+                    try:
+                        class_id=int(data.get("class_id",u["class_id"] or 0));subject_id=int(data.get("subject_id",0))
+                        max_attempts=int(data.get("max_attempts",1));due=str(data.get("due_at","" )).strip()
+                    except (TypeError,ValueError):
+                        self.sendj(400,{"error":"Проверьте класс, предмет, число попыток и срок"});return
                     if not title or len(title)>120 or len(desc)>1000 or not c.execute("SELECT 1 FROM classes WHERE id=?",(class_id,)).fetchone() or not c.execute("SELECT 1 FROM subjects WHERE id=?",(subject_id,)).fetchone() or not isinstance(questions,list) or not 1<=len(questions)<=30 or max_attempts not in range(1,6):self.sendj(400,{"error":"Проверьте название, класс, предмет, 1–30 вопросов и число попыток (1–5)"});return
                     clean=[]
                     for q in questions:
@@ -1739,7 +1746,9 @@ class Handler(BaseHTTPRequestHandler):
                     c.commit();self.sendj(201,{"ok":True,"assessment_id":cur.lastrowid});return
                 elif path=="/api/assessments/submit":
                     if u["role"]!="student":self.sendj(403,{"error":"Тест может проходить только ученик"});return
-                    aid=int(data.get("assessment_id",0));answers=data.get("answers")
+                    try:aid=int(data.get("assessment_id",0))
+                    except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный идентификатор теста"});return
+                    answers=data.get("answers")
                     a=c.execute("SELECT * FROM assessments WHERE id=? AND class_id=? AND active=1",(aid,u["class_id"])).fetchone()
                     if not a:self.sendj(404,{"error":"Тест не найден для вашего класса"});return
                     if a["due_at"] and datetime.now().isoformat(timespec="minutes")>a["due_at"]:self.sendj(400,{"error":"Срок прохождения теста истёк"});return
@@ -1754,7 +1763,9 @@ class Handler(BaseHTTPRequestHandler):
                     c.commit();self.sendj(201,{"ok":True,"score":score,"total":len(qs),"percent":pct,"attempt":used+1});return
                 elif path=="/api/homework/submit":
                     if u["role"]!="student":self.sendj(403,{"error":"Сдавать работу может только ученик"});return
-                    hid=int(data.get("homework_id",0));answer=str(data.get("answer","")).strip()
+                    try:hid=int(data.get("homework_id",0))
+                    except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный идентификатор задания"});return
+                    answer=str(data.get("answer","")).strip()
                     hw=c.execute("SELECT id,class_id,teacher_id,title FROM homework WHERE id=? AND class_id=?",(hid,u["class_id"])).fetchone()
                     if not hw:self.sendj(404,{"error":"Задание не найдено для вашего класса"});return
                     if not answer or len(answer)>5000:self.sendj(400,{"error":"Ответ должен содержать от 1 до 5000 символов"});return
@@ -1764,7 +1775,9 @@ class Handler(BaseHTTPRequestHandler):
                     audit(c,u["id"],"homework_submitted",f"homework={hid}");c.commit();self.sendj(201,{"ok":True})
                 elif path=="/api/homework/review":
                     if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Проверять работы могут учителя и администрация"});return
-                    sid=int(data.get("submission_id",0));status=str(data.get("status",""));comment=str(data.get("teacher_comment","")).strip()
+                    try:sid=int(data.get("submission_id",0))
+                    except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный идентификатор работы"});return
+                    status=str(data.get("status",""));comment=str(data.get("teacher_comment","")).strip()
                     if status not in ("reviewed","returned") or len(comment)>500:self.sendj(400,{"error":"Некорректный результат проверки"});return
                     row=c.execute("SELECT hs.id,hs.student_id,h.teacher_id,h.title FROM homework_submissions hs JOIN homework h ON h.id=hs.homework_id WHERE hs.id=?",(sid,)).fetchone()
                     if not row:self.sendj(404,{"error":"Работа не найдена"});return
