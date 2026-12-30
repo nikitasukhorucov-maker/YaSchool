@@ -20,6 +20,7 @@ LOGIN_FAILURES = defaultdict(deque)
 REGISTRATION_ATTEMPTS = defaultdict(deque)
 LOGIN_LIMIT = 8
 LOGIN_WINDOW_SECONDS = 300
+MAX_REQUEST_BODY_BYTES = 100_000
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 DEMO_MODE = os.environ.get('YASCHOOL_DEMO_MODE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 
@@ -410,6 +411,9 @@ $("absDate").value=new Date().toISOString().slice(0,10);
 </script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
+    server_version = "YaSchool"
+    sys_version = ""
+
     def sendj(self, status, obj):
         b=json.dumps(obj,ensure_ascii=False).encode()
         self.send_response(status)
@@ -425,9 +429,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
     def body(self):
-        n=int(self.headers.get("Content-Length","0"))
-        if n>100000: raise ValueError()
-        return json.loads(self.rfile.read(n) or b"{}")
+        """Read a bounded JSON object; reject ambiguous or oversized requests."""
+        if self.headers.get("Transfer-Encoding"):
+            raise ValueError("Передача тела запроса в таком формате не поддерживается")
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            raise ValueError("Ожидается JSON-запрос")
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise ValueError("Не указан размер запроса")
+        try:
+            n = int(raw_length)
+        except (TypeError, ValueError):
+            raise ValueError("Некорректный размер запроса")
+        if n < 0 or n > MAX_REQUEST_BODY_BYTES:
+            raise ValueError("Размер запроса превышает допустимый предел")
+        raw = self.rfile.read(n)
+        if len(raw) != n:
+            raise ValueError("Запрос передан не полностью")
+        value = json.loads(raw or b"{}")
+        if not isinstance(value, dict):
+            raise ValueError("Тело запроса должно быть JSON-объектом")
+        return value
     def require(self):
         u=user_from_token(self)
         if not u:self.sendj(401,{"error":"Войдите в систему"})
