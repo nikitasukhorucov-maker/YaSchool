@@ -1696,7 +1696,12 @@ class Handler(BaseHTTPRequestHandler):
                     c.commit();self.sendj(200,{"ok":True});return
                 if path=="/api/attendance":
                     if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Отмечать посещаемость могут учителя и администрация"});return
-                    lid=int(data.get("lesson_id",0));sid=int(data.get("student_id",0));status=str(data.get("status",""));day=date.fromisoformat(str(data.get("attendance_date",""))).isoformat();mins=int(data.get("minutes_late",0));note=str(data.get("note",""))[:250]
+                    try:
+                        lid=int(data.get("lesson_id",0));sid=int(data.get("student_id",0));mins=int(data.get("minutes_late",0))
+                        day=date.fromisoformat(str(data.get("attendance_date",""))).isoformat()
+                    except (TypeError,ValueError):
+                        self.sendj(400,{"error":"Укажите корректные урок, ученика, дату и минуты опоздания"});return
+                    status=str(data.get("status",""));note=str(data.get("note",""))[:250]
                     lesson=c.execute("SELECT * FROM lessons WHERE id=?",(lid,)).fetchone();student=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student' AND active=1",(sid,)).fetchone()
                     if not lesson or not student or student["class_id"]!=lesson["class_id"] or status not in ("present","absent","late","excused") or mins<0 or mins>300:self.sendj(400,{"error":"Проверьте урок, ученика и статус"});return
                     if u["role"]=="teacher":
@@ -1705,7 +1710,7 @@ class Handler(BaseHTTPRequestHandler):
                     if date.fromisoformat(day).weekday()!=lesson["weekday"]:self.sendj(400,{"error":"Дата не соответствует дню недели урока"});return
                     if status!="late":mins=0
                     c.execute("INSERT INTO attendance(lesson_id,student_id,attendance_date,status,minutes_late,note,marked_by,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(lesson_id,student_id,attendance_date) DO UPDATE SET status=excluded.status,minutes_late=excluded.minutes_late,note=excluded.note,marked_by=excluded.marked_by,created_at=excluded.created_at",(lid,sid,day,status,mins,note,u["id"],datetime.now().isoformat(timespec="seconds")))
-                    audit(c,u["id"],"attendance_saved",f"lesson={lid}; student={sid}; date={day}; status={status}");c.commit();self.sendj(201,{"ok":True})
+                    audit(c,u["id"],"attendance_saved",f"lesson={lid}; student={sid}; date={day}; status={status}");c.commit();self.sendj(201,{"ok":True});return
                 if path=="/api/term-grades":
                     if u["role"]!="admin":self.sendj(403,{"error":"Итоговые оценки может утверждать только администрация"});return
                     sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));period=str(data.get("period",""));year=str(data.get("school_year","" )).strip();grade=int(data.get("final_grade",0));comment=str(data.get("comment",""))[:250]
