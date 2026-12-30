@@ -932,7 +932,7 @@ class Handler(BaseHTTPRequestHandler):
                 grades=[];homework=[]
                 if student_id:
                     st=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student'",(student_id,)).fetchone()
-                    if st and (u["role"] in ("admin","teacher") or u["role"]=="student" and student_id==u["id"] or u["role"]=="parent" and student_id in [x["student_id"] for x in c.execute("SELECT student_id FROM parent_links WHERE parent_id=?",(u["id"],)).fetchall()]):
+                    if st and (u["role"]=="admin" or u["role"]=="teacher" and c.execute("SELECT 1 FROM lessons WHERE teacher_id=? AND class_id=? LIMIT 1",(u["id"],st["class_id"])).fetchone() or u["role"]=="student" and student_id==u["id"] or u["role"]=="parent" and student_id in [x["student_id"] for x in c.execute("SELECT student_id FROM parent_links WHERE parent_id=?",(u["id"],)).fetchall()]):
                         grades=[dict(x) for x in c.execute("""SELECT g.id,g.subject_id,g.grade,g.comment,g.created_at,s.name subject,t.full_name teacher FROM grades g
                           JOIN subjects s ON s.id=g.subject_id JOIN users t ON t.id=g.teacher_id WHERE g.student_id=? ORDER BY g.id DESC""",(student_id,)).fetchall()]
                         subject_averages=[dict(x) for x in c.execute("""SELECT s.id subject_id,s.name subject,COUNT(g.id) count,ROUND(AVG(g.grade),2) average
