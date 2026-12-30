@@ -1052,22 +1052,30 @@ class Handler(BaseHTTPRequestHandler):
             elif path=="/api/reports":
                 if u["role"] not in ("teacher","admin"):
                     self.sendj(403,{"error":"Отчёты доступны учителям и администрации"});return
-                grades=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id GROUP BY st.id,s.id ORDER BY st.full_name,s.name").fetchall()
-                attendance=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id GROUP BY st.id,a.status ORDER BY st.full_name,a.status").fetchall()
+                grade_scope=" WHERE g.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
+                att_scope=" WHERE a.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
+                args=(u["id"],) if u["role"]=="teacher" else ()
+                grades=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id"+grade_scope+" GROUP BY st.id,s.id ORDER BY st.full_name,s.name",args).fetchall()
+                attendance=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id"+att_scope+" GROUP BY st.id,a.status ORDER BY st.full_name,a.status",args).fetchall()
                 self.sendj(200,{"grades":[dict(x) for x in grades],"attendance":[dict(x) for x in attendance]})
             elif path=="/api/term-grades":
                 if u["role"]=="student": filt="WHERE tg.student_id=?"; args=(u["id"],)
                 elif u["role"]=="parent": filt="WHERE tg.student_id IN (SELECT student_id FROM parent_links WHERE parent_id=?)"; args=(u["id"],)
-                elif u["role"] in ("teacher","admin"): filt=""; args=()
+                elif u["role"]=="teacher": filt="WHERE tg.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)"; args=(u["id"],)
+                elif u["role"]=="admin": filt=""; args=()
                 else: self.sendj(403,{"error":"Нет доступа"}); return
                 rows=c.execute("SELECT tg.*,st.full_name student,s.name subject FROM term_grades tg JOIN users st ON st.id=tg.student_id JOIN subjects s ON s.id=tg.subject_id "+filt+" ORDER BY st.full_name,s.name,tg.id",args).fetchall()
                 self.sendj(200,{"rows":[dict(x) for x in rows]})
             elif path in ("/api/export.xlsx","/api/export.pdf"):
                 if u["role"] not in ("teacher","admin"):
                     self.sendj(403,{"error":"Экспорт доступен учителям и администрации"}); return
-                grade_rows=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id GROUP BY st.id,s.id ORDER BY st.full_name,s.name").fetchall()
-                att_rows=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id GROUP BY st.id,a.status ORDER BY st.full_name,a.status").fetchall()
-                final_rows=c.execute("SELECT st.full_name student,s.name subject,tg.period,tg.school_year,tg.final_grade FROM term_grades tg JOIN users st ON st.id=tg.student_id JOIN subjects s ON s.id=tg.subject_id ORDER BY st.full_name,s.name,tg.period").fetchall()
+                grade_scope=" WHERE g.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
+                att_scope=" WHERE a.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
+                final_scope=" WHERE tg.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role']=="teacher" else ""
+                args=(u["id"],) if u["role"]=="teacher" else ()
+                grade_rows=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id"+grade_scope+" GROUP BY st.id,s.id ORDER BY st.full_name,s.name",args).fetchall()
+                att_rows=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id"+att_scope+" GROUP BY st.id,a.status ORDER BY st.full_name,a.status",args).fetchall()
+                final_rows=c.execute("SELECT st.full_name student,s.name subject,tg.period,tg.school_year,tg.final_grade FROM term_grades tg JOIN users st ON st.id=tg.student_id JOIN subjects s ON s.id=tg.subject_id"+final_scope+" ORDER BY st.full_name,s.name,tg.period",args).fetchall()
                 if path.endswith('.xlsx'):
                     from openpyxl import Workbook
                     from openpyxl.styles import Font, PatternFill
