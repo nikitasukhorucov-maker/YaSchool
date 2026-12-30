@@ -1190,8 +1190,16 @@ class Handler(BaseHTTPRequestHandler):
                          "teacher":["student","parent","admin"],"admin":["student","teacher","parent"]}
                 roles=allowed.get(u["role"],[])
                 marks=",".join("?" for _ in roles)
-                rows=c.execute(f"SELECT id,full_name,role FROM users WHERE active=1 AND role IN ({marks}) AND id<>? ORDER BY role,full_name",
-                               (*roles,u["id"])).fetchall() if roles else []
+                if u["role"]=="teacher":
+                    rows=c.execute("""SELECT DISTINCT p.id,p.full_name,p.role FROM users p
+                      WHERE p.active=1 AND p.id<>? AND (
+                        (p.role='student' AND EXISTS(SELECT 1 FROM lessons l WHERE l.teacher_id=? AND l.class_id=p.class_id))
+                        OR (p.role='parent' AND EXISTS(SELECT 1 FROM parent_links pl JOIN users st ON st.id=pl.student_id
+                          JOIN lessons l ON l.class_id=st.class_id WHERE pl.parent_id=p.id AND l.teacher_id=?))
+                      ) ORDER BY p.role,p.full_name""",(u["id"],u["id"],u["id"])).fetchall()
+                else:
+                    rows=c.execute(f"SELECT id,full_name,role FROM users WHERE active=1 AND role IN ({marks}) AND id<>? ORDER BY role,full_name",
+                                   (*roles,u["id"])).fetchall() if roles else []
                 labels={"student":"ученик","teacher":"учитель","admin":"администрация","parent":"родитель"}
                 self.sendj(200,{"rows":[{"id":r["id"],"full_name":r["full_name"],"role_label":labels[r["role"]]} for r in rows]})
             elif path=="/api/messages":
