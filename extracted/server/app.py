@@ -1349,7 +1349,7 @@ class Handler(BaseHTTPRequestHandler):
                         if grade==1: mins=35 if date.today().month in (9,10,11,12) else 40
                         start_min=int(start[:2])*60+int(start[3:])
                         for no in range(1,int(row["lesson_no"])):
-                            start_min+=mins+(long_break if (grade==1 and no==2) else (long_break if no==long_after else short_break))
+                            start_min+=mins+(40 if grade==1 and no==2 else (long_break if no==long_after else short_break))
                         end_min=start_min+mins
                         if end_min>19*60:
                             self.sendj(400,{"error":"Занятия выйдут за пределы 19:00. Уменьшите длительность или измените начало."});return
@@ -1444,7 +1444,7 @@ class Handler(BaseHTTPRequestHandler):
                             if grade==1:mins=35 if date.today().month in (9,10,11,12) else 40
                             start_min=int(cfg["start_time"][:2])*60+int(cfg["start_time"][3:])
                             for no in range(1,z["lesson_no"]):
-                                start_min+=mins+(cfg["long_break_minutes"] if (grade==1 and no==2) else (cfg["long_break_minutes"] if no==cfg["long_break_after"] else cfg["short_break_minutes"]))
+                                start_min+=mins+(40 if grade==1 and no==2 else (cfg["long_break_minutes"] if no==cfg["long_break_after"] else cfg["short_break_minutes"]))
                             end_min=start_min+mins
                             if end_min>19*60:
                                 self.sendj(400,{"error":"После перестановки уроки выйдут за пределы 19:00. Измените звонки."});return
