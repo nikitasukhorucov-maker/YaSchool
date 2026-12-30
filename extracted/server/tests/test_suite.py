@@ -7,6 +7,9 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 import app
 
+# Demo fixtures are enabled only inside the automated test process.
+app.DEMO_MODE = True
+
 class DatabaseConnectionLifecycleTests(unittest.TestCase):
     def test_connection_closes_after_context_manager(self):
         connection = app.conn()
@@ -34,6 +37,9 @@ class RequestValidationTests(unittest.TestCase):
         cls.server.server_close()
         app.DB = cls.old_db
         cls.tmp.cleanup()
+
+    def setUp(self):
+        app.LOGIN_FAILURES.clear()
 
     def post_raw(self, body, content_type="application/json"):
         from urllib.error import HTTPError
