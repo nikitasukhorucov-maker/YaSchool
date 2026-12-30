@@ -68,7 +68,7 @@ class SessionExpiryTests(unittest.TestCase):
                 else:
                     os.environ[key] = value
 
-    def test_session_ttl_is_twelve_hours(self):
+    def test_session_ttl_is_thirty_days(self):
         self.assertEqual(app.SESSION_TTL_SECONDS, 30 * 24 * 60 * 60)
 
 
