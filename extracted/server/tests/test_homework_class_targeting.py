@@ -24,6 +24,11 @@ class HomeworkClassTargetingTests(unittest.TestCase):
         self.assertIn('SELECT id FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?', self.source)
         self.assertIn('в классе, где ведёте уроки', self.source)
 
+    def test_teacher_directory_is_limited_to_taught_classes_and_linked_parents(self):
+        self.assertIn("p.role='student' AND EXISTS(SELECT 1 FROM lessons l WHERE l.teacher_id=? AND l.class_id=p.class_id)", self.source)
+        self.assertIn("p.role='parent' AND EXISTS(SELECT 1 FROM parent_links pl JOIN users st", self.source)
+        self.assertIn("WHERE pl.parent_id=p.id AND l.teacher_id=?", self.source)
+
     def test_homework_publication_notifies_students_and_parents(self):
         self.assertIn('role=\'student\' AND class_id=?', self.source)
         self.assertIn('role=\'parent\' AND id IN (SELECT pl.parent_id', self.source)
