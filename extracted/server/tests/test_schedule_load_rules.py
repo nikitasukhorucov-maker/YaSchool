@@ -30,3 +30,7 @@ class ScheduleLoadRuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_auto_arrange_rejects_invalid_daily_distribution(self):
+        self.assertIn("Never report success with an invalid five-day distribution", self.source)
+        self.assertIn("any(count<daily_min or count>daily_max for count in daycounts)", self.source)
