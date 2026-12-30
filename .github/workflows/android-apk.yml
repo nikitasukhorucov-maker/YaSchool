@@ -117,11 +117,12 @@ jobs:
           retention-days: 7
 
       - name: Run backend tests when present
-        if: env.SERVER_DIR != ''
         shell: bash
         run: |
-          cd "$SERVER_DIR"
-          if [ -d tests ]; then
+          set -euo pipefail
+          SERVER_DIR="$(find extracted -type d -name server -print -quit)"
+          if [ -n "$SERVER_DIR" ] && [ -d "$SERVER_DIR/tests" ]; then
+            cd "$SERVER_DIR"
             python3 -m unittest discover -s tests -v
           else
             echo "No server/tests directory; skipping backend tests."
