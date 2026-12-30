@@ -27,10 +27,10 @@ class ScheduleLoadRuleTests(unittest.TestCase):
     def test_daily_maximum_is_enforced_without_subject_exception(self):
         self.assertIn("if len(lessons)>daily_max: over.append(day)", self.source)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_auto_arrange_rejects_invalid_daily_distribution(self):
         self.assertIn("Never report success with an invalid five-day distribution", self.source)
         self.assertIn("any(count<daily_min or count>daily_max for count in daycounts)", self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()
