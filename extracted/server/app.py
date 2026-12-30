@@ -34,9 +34,10 @@ class ClosingConnection(sqlite3.Connection):
 
 
 def conn():
-    c = sqlite3.connect(DB, factory=ClosingConnection)
+    c = sqlite3.connect(DB, factory=ClosingConnection, timeout=5.0)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA busy_timeout=5000")
     return c
 
 def hash_pw(password, salt=None):
@@ -64,6 +65,7 @@ def class_grade(class_name):
 
 def init_db():
     with conn() as c:
+        c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
         CREATE TABLE IF NOT EXISTS classes(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS users(
