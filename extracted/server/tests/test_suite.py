@@ -63,6 +63,13 @@ class RequestValidationTests(unittest.TestCase):
             self.assertEqual(payload["status"], "ok")
             self.assertEqual(payload["service"], "yaschool")
 
+    def test_database_uses_wal_and_busy_timeout(self):
+        with app.conn() as connection:
+            mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+            timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertEqual(str(mode).lower(), "wal")
+        self.assertEqual(timeout, 5000)
+
     def test_json_responses_have_no_store_and_nosniff_headers(self):
         request = Request(self.base + "/healthz")
         with urlopen(request) as response:
