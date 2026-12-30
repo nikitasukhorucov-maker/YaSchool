@@ -569,14 +569,61 @@ class RegistrationApprovalPolicyTests(unittest.TestCase):
         with urlopen(req) as response:
             return json.loads(response.read())
 
-    def register(self, username, role):
+    def register(self, username, role, class_name="9А"):
         return self.call("POST", "/api/register-request", {
             "full_name": "Тестовый пользователь",
             "username": username,
             "password": "secure-test-password",
             "role": role,
-            "class_name": "5А" if role == "student" else ""
+            "class_name": class_name if role in ("student", "parent") else ""
         })
+
+    def teacher_token(self):
+        return self.call("POST", "/api/login", {
+            "username": "teacher1", "password": "school123"
+        })["token"]
+
+    def test_teacher_sees_only_requests_for_assigned_classes(self):
+        self.register("student_in_assigned_class", "student", "9А")
+        self.register("student_in_other_class", "student", "8А")
+        token = self.teacher_token()
+        rows = self.call("GET", "/api/teacher/registration-requests", token=token)["rows"]
+        usernames = {row["username"] for row in rows}
+        self.assertIn("student_in_assigned_class", usernames)
+        self.assertNotIn("student_in_other_class", usernames)
+
+    def test_teacher_cannot_approve_request_from_unassigned_class(self):
+        self.register("student_outside_teacher_class", "student", "8А")
+        token = self.teacher_token()
+        with self.assertRaises(Exception) as err:
+            self.call("POST", "/api/teacher/registration-review", {
+                "user_id": self.user_id("student_outside_teacher_class"),
+                "action": "approve"
+            }, token=token)
+        self.assertEqual(err.exception.code, 404)
+        with app.conn() as c:
+            active = c.execute(
+                "SELECT active FROM users WHERE username=?",
+                ("student_outside_teacher_class",)
+            ).fetchone()["active"]
+        self.assertEqual(active, 0)
+
+    def user_id(self, username):
+        with app.conn() as c:
+            return c.execute(
+                "SELECT id FROM users WHERE username=?", (username,)
+            ).fetchone()["id"]
+
+    def test_parent_registration_requires_class_for_teacher_routing(self):
+        with self.assertRaises(Exception) as err:
+            self.call("POST", "/api/register-request", {
+                "full_name": "Родитель тест",
+                "username": "parent_without_class",
+                "password": "secure-test-password",
+                "role": "parent",
+                "class_name": ""
+            })
+        self.assertEqual(err.exception.code, 400)
 
     def test_teacher_is_active_and_can_login_immediately(self):
         result = self.register("new_teacher", "teacher")
