@@ -569,6 +569,9 @@ class RegistrationApprovalPolicyTests(unittest.TestCase):
         with urlopen(req) as response:
             return json.loads(response.read())
 
+    def setUp(self):
+        app.REGISTRATION_ATTEMPTS.clear()
+
     def register(self, username, role, class_name="9А"):
         return self.call("POST", "/api/register-request", {
             "full_name": "Тестовый пользователь",
