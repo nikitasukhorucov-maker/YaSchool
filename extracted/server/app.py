@@ -899,9 +899,17 @@ class Handler(BaseHTTPRequestHandler):
                     teacher=c.execute("SELECT full_name FROM users WHERE id=?",(r["teacher_id"],)).fetchone()
                     daynames=["Пн","Вт","Ср","Чт","Пт"]
                     summary=", ".join(f'{daynames[l["weekday"]]}: {l["lesson_no"]}. {l["subject"]}' for l in lesson_rows)
+                    swaps=[]
+                    for l in lesson_rows:
+                        found=c.execute("""SELECT p.id,p.status,l2.weekday,l2.lesson_no,s2.name subject,u2.full_name teacher
+                          FROM lesson_swap_proposals p JOIN lessons l2 ON l2.id=p.swap_lesson_id
+                          JOIN subjects s2 ON s2.id=l2.subject_id JOIN users u2 ON u2.id=l2.teacher_id
+                          WHERE p.absence_request_id=? AND p.absent_lesson_id=?""",(r["id"],l["id"])).fetchall()
+                        for sp in found:
+                            swaps.append({"id":sp["id"],"status":sp["status"],"lesson":f'{l["lesson_no"]}-й урок · {l["subject"]}',"swap_lesson":f'{sp["lesson_no"]}-й урок · {sp["subject"]} ({sp["teacher"]})',"target_weekday":sp["weekday"]})
                     result.append({"id":r["id"],"teacher":teacher["full_name"],"absence_date":r["absence_date"],
                       "status":r["status"],"status_label":{"pending":"Ожидает решения","approved":"Обработана","rejected":"Отклонена"}[r["status"]],
-                      "lesson_summary":summary,"note":r["note"],"proposals":proposals})
+                      "lesson_summary":summary,"note":r["note"],"proposals":proposals,"swaps":swaps})
                 self.sendj(200,{"rows":result})
             elif path=="/api/academic":
                 query=urlparse(self.path).query
@@ -1763,7 +1771,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute("UPDATE substitutions SET status='approved',approved_by=? WHERE id=?",(u["id"],pid))
                     # Замена действует только на календарную дату; постоянное расписание не меняется.
                     c.execute("INSERT INTO lesson_substitutions(lesson_id,substitution_date,substitute_teacher_id,approved_by,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id,substitution_date) DO UPDATE SET substitute_teacher_id=excluded.substitute_teacher_id,approved_by=excluded.approved_by,created_at=excluded.created_at",(prop["lesson_id"],req["absence_date"],prop["substitute_teacher_id"],u["id"],datetime.now().isoformat(timespec="seconds")))
-                    remaining=c.execute("SELECT COUNT(*) FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,)).fetchone()[0]
+                    remaining=c.execute("SELECT COUNT(*) FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,)).fetchone()[0]+c.execute("SELECT COUNT(*) FROM lesson_swap_proposals WHERE absence_request_id=? AND status='proposed'",(rid,)).fetchone()[0]
                     if remaining==0:c.execute("UPDATE absence_requests SET status='approved',reviewed_by=? WHERE id=?",(u["id"],rid))
                     recipients=c.execute("SELECT id FROM users WHERE role IN ('student','parent','teacher') AND active=1").fetchall()
                     subname=c.execute("SELECT full_name FROM users WHERE id=?",(prop["substitute_teacher_id"],)).fetchone()["full_name"]
@@ -1772,12 +1780,39 @@ class Handler(BaseHTTPRequestHandler):
                           (rec["id"],"Обновление расписания",f"Утверждена замена учителя: {subname}. Проверьте расписание.",datetime.now().isoformat(timespec="seconds")))
                     audit(c,u["id"],"substitution_approved",f"request={rid}; proposal={pid}")
                     c.commit();self.sendj(200,{"ok":True})
+                elif path=="/api/approve-swap":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может утверждать обмен уроками"});return
+                    rid=int(data["request_id"]);pid=int(data["proposal_id"])
+                    req=c.execute("SELECT * FROM absence_requests WHERE id=? AND status='pending'",(rid,)).fetchone()
+                    prop=c.execute("SELECT * FROM lesson_swap_proposals WHERE id=? AND absence_request_id=? AND status='proposed'",(pid,rid)).fetchone()
+                    if not req or not prop:self.sendj(404,{"error":"Заявка или предложение обмена уже обработаны"});return
+                    a=c.execute("SELECT * FROM lessons WHERE id=?",(prop["absent_lesson_id"],)).fetchone()
+                    b=c.execute("SELECT * FROM lessons WHERE id=?",(prop["swap_lesson_id"],)).fetchone()
+                    if not a or not b or a["class_id"]!=b["class_id"]:self.sendj(409,{"error":"Уроки изменились, обмен недоступен"});return
+                    original=date.fromisoformat(req["absence_date"])
+                    target=original+timedelta(days=b["weekday"]-original.weekday())
+                    if target<=original or target.weekday()>4:self.sendj(409,{"error":"Для обмена нужен более поздний учебный день той же недели"});return
+                    if c.execute("SELECT 1 FROM lesson_date_changes WHERE (lesson_id=? AND original_date=?) OR (lesson_id=? AND original_date=?)",(a["id"],original.isoformat(),b["id"],target.isoformat())).fetchone():
+                        self.sendj(409,{"error":"Один из уроков уже перенесён на эту дату"});return
+                    c.execute("INSERT INTO lesson_date_changes(lesson_id,original_date,new_date,note,changed_by,created_at) VALUES(?,?,?,?,?,?)",(a["id"],original.isoformat(),target.isoformat(),"Обмен уроками из-за отсутствия учителя",u["id"],datetime.now().isoformat(timespec="seconds")))
+                    c.execute("INSERT INTO lesson_date_changes(lesson_id,original_date,new_date,note,changed_by,created_at) VALUES(?,?,?,?,?,?)",(b["id"],target.isoformat(),original.isoformat(),"Обмен уроками из-за отсутствия учителя",u["id"],datetime.now().isoformat(timespec="seconds")))
+                    c.execute("UPDATE lesson_swap_proposals SET status='approved',approved_by=? WHERE id=?",(u["id"],pid))
+                    pending_sub=c.execute("SELECT COUNT(*) FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,)).fetchone()[0]
+                    pending_swap=c.execute("SELECT COUNT(*) FROM lesson_swap_proposals WHERE absence_request_id=? AND status='proposed'",(rid,)).fetchone()[0]
+                    if pending_sub+pending_swap==0:c.execute("UPDATE absence_requests SET status='approved',reviewed_by=? WHERE id=?",(u["id"],rid))
+                    student_ids=c.execute("SELECT id FROM users WHERE class_id=? AND role='student' AND active=1",(a["class_id"],)).fetchall()
+                    recipients={x["id"] for x in student_ids}
+                    for x in c.execute("SELECT p.parent_id FROM parent_links p JOIN users st ON st.id=p.student_id WHERE st.class_id=?",(a["class_id"],)).fetchall():recipients.add(x["parent_id"])
+                    for uid in recipients:
+                        c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",(uid,"Изменение расписания","Два предмета поменялись местами на указанную дату из-за отсутствия учителя. Проверьте расписание.",datetime.now().isoformat(timespec="seconds")))
+                    audit(c,u["id"],"lesson_swap_approved",f"request={rid}; proposal={pid}")
+                    c.commit();self.sendj(200,{"ok":True})
                 elif path=="/api/reject":
                     if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может отклонять заявки"});return
                     rid=int(data["request_id"])
                     cur=c.execute("UPDATE absence_requests SET status='rejected',reviewed_by=? WHERE id=? AND status='pending'",(u["id"],rid))
                     if not cur.rowcount:self.sendj(404,{"error":"Заявка не найдена или уже обработана"});return
-                    c.execute("DELETE FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,))
+                    c.execute("DELETE FROM substitutions WHERE absence_request_id=? AND status='proposed'",(rid,));c.execute("UPDATE lesson_swap_proposals SET status='rejected' WHERE absence_request_id=? AND status='proposed'",(rid,))
                     audit(c,u["id"],"absence_rejected",f"request={rid}")
                     c.commit();self.sendj(200,{"ok":True})
                 else:self.sendj(404,{"error":"Маршрут не найден"})
