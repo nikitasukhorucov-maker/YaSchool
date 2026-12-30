@@ -16,6 +16,47 @@ class DatabaseConnectionLifecycleTests(unittest.TestCase):
             connection.execute("SELECT 1")
 
 
+class RequestValidationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.old_db = app.DB
+        app.DB = Path(cls.tmp.name) / "request-validation.db"
+        app.init_db()
+        cls.server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        app.DB = cls.old_db
+        cls.tmp.cleanup()
+
+    def post_raw(self, body, content_type="application/json"):
+        from urllib.error import HTTPError
+        request = Request(self.base + "/api/login", data=body, headers={"Content-Type": content_type}, method="POST")
+        try:
+            with urlopen(request) as response:
+                return response.status
+        except HTTPError as error:
+            return error.code
+
+    def test_rejects_non_json_content_type(self):
+        self.assertEqual(self.post_raw(b"{}", "text/plain"), 400)
+
+    def test_rejects_json_array_instead_of_object(self):
+        self.assertEqual(self.post_raw(b"[]"), 400)
+
+    def test_rejects_oversized_request_body(self):
+        self.assertEqual(self.post_raw(b" " * (app.MAX_REQUEST_BODY_BYTES + 1)), 400)
+
+    def test_accepts_valid_json_object_and_returns_auth_error(self):
+        self.assertEqual(self.post_raw(b'{"username":"missing","password":"wrong"}'), 401)
+
+
 class AccountSettingsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
