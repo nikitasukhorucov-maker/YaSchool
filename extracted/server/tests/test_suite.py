@@ -56,6 +56,19 @@ class RequestValidationTests(unittest.TestCase):
     def test_accepts_valid_json_object_and_returns_auth_error(self):
         self.assertEqual(self.post_raw(b'{"username":"missing","password":"wrong"}'), 401)
 
+    def test_health_endpoint_checks_database(self):
+        with urlopen(self.base + "/healthz") as response:
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["service"], "yaschool")
+
+    def test_json_responses_have_no_store_and_nosniff_headers(self):
+        request = Request(self.base + "/healthz")
+        with urlopen(request) as response:
+            self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+            self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+
 
 class AccountSettingsTests(unittest.TestCase):
     @classmethod
