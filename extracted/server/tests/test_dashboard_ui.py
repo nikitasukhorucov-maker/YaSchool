@@ -18,7 +18,7 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn('/api/notifications', app.PAGE)
 
     def test_dashboard_is_loaded_after_login_and_when_opened(self):
-        self.assertIn('if(b.dataset.tab==="dashboard")loadDashboard()', app.PAGE)
+        self.assertIn('if(id==="dashboard")loadDashboard()', app.PAGE)
         self.assertIn('await refresh()', app.PAGE)
 
     def test_dashboard_cards_have_accessible_action_buttons(self):
