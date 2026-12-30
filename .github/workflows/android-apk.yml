@@ -6,7 +6,7 @@ on:
     branches: [main]
     paths:
       - 'YaSchool_Android_APK_BUILD_PACKAGE.zip'
-      - 'extracted/**'
+      - 'extracted/android/**'
       - '.github/workflows/android-apk.yml'
     tags:
       - 'v*'
