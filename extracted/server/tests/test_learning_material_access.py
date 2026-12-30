@@ -11,6 +11,9 @@ class LearningMaterialAccessTests(unittest.TestCase):
         self.assertIn('<select id="matClass" required></select>', self.source)
         self.assertIn('class_id:+$("matClass").value', self.source)
 
+    def test_material_cards_show_the_target_class(self):
+        self.assertIn('escapeHtml(m.class_name||"Класс не указан")', self.source)
+
     def test_materials_are_scoped_for_students(self):
         self.assertIn('WHERE m.class_id=? ORDER BY m.id DESC', self.source)
 
