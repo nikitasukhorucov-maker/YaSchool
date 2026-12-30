@@ -1533,6 +1533,15 @@ class Handler(BaseHTTPRequestHandler):
                             new=score(rows)
                             if new<best-0.001:best=new;accepted+=1;continue
                         a["weekday"],a["lesson_no"],b["weekday"],b["lesson_no"]=old
+                    # Never report success with an invalid five-day distribution.
+                    for cid,items in by_class.items():
+                        grade=class_grade(items[0]["class_name"])
+                        if grade<=4: daily_min,daily_max=4,5
+                        elif grade<=8: daily_min,daily_max=5,7
+                        else: daily_min,daily_max=7,8
+                        daycounts=[sum(1 for z in items if z["weekday"]==day) for day in range(5)]
+                        if any(count<daily_min or count>daily_max for count in daycounts):
+                            self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: не удалось распределить нагрузку в пределах {daily_min}–{daily_max} уроков на каждый день. Проверьте назначение учителей и недельную нагрузку.'});return
                     if accepted:
                         updates=[]
                         for z in rows:
