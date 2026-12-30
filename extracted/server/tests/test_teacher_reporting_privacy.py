@@ -23,6 +23,10 @@ class TeacherReportingPrivacyTests(unittest.TestCase):
         self.assertIn('att_rows=c.execute(', self.source)
         self.assertIn('final_rows=c.execute(', self.source)
 
+    def test_teacher_without_assigned_classes_cannot_view_global_analytics(self):
+        self.assertIn('if not allowed:self.sendj(403,{"error":"У вас пока нет назначенных классов для аналитики"});return', self.source)
+        self.assertIn('if not class_id:class_id=allowed[0]', self.source)
+
     def test_admin_remains_unrestricted_in_term_grade_view(self):
         self.assertIn('elif u["role"]=="admin": filt=""; args=()', self.source)
 
