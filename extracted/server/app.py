@@ -1753,7 +1753,7 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
                           (a["id"],"Новая заявка об отсутствии",f'{u["full_name"]}: {day.isoformat()}, уроки {", ".join(valid)}',datetime.now().isoformat(timespec="seconds")))
                     audit(c,u["id"],"absence_submitted",f"request={rid}")
-                    c.commit();self.sendj(201,{"ok":True})
+                    c.commit();generate_proposals();self.sendj(201,{"ok":True})
                 elif path=="/api/approve":
                     if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может утверждать замену"});return
                     rid=int(data["request_id"]);pid=int(data["proposal_id"])
@@ -1812,6 +1812,19 @@ def generate_proposals():
                 if candidates:
                     c.execute("INSERT OR IGNORE INTO substitutions(absence_request_id,lesson_id,substitute_teacher_id,status,created_at) VALUES(?,?,?,'proposed',?)",
                       (req["id"],lid,candidates[0]["id"],datetime.now().isoformat(timespec="seconds")))
+                else:
+                    absent_day=date.fromisoformat(req["absence_date"])
+                    targets=c.execute("SELECT * FROM lessons WHERE class_id=? AND weekday>? AND lesson_no=? ORDER BY weekday",(lesson["class_id"],absent_day.weekday(),lesson["lesson_no"])).fetchall()
+                    for target in targets:
+                        target_date=absent_day+timedelta(days=target["weekday"]-absent_day.weekday())
+                        if c.execute("SELECT 1 FROM lesson_date_changes WHERE (lesson_id=? AND original_date=?) OR (lesson_id=? AND original_date=?)",(lid,absent_day.isoformat(),target["id"],target_date.isoformat())).fetchone():continue
+                        if c.execute("SELECT 1 FROM lessons WHERE teacher_id=? AND weekday=? AND lesson_no=?",(lesson["teacher_id"],target["weekday"],lesson["lesson_no"])).fetchone():continue
+                        if c.execute("SELECT 1 FROM lessons WHERE teacher_id=? AND weekday=? AND lesson_no=?",(target["teacher_id"],absent_day.weekday(),target["lesson_no"])).fetchone():continue
+                        room_a=lesson["room_id"];room_b=target["room_id"]
+                        if room_a is not None and c.execute("SELECT 1 FROM lessons WHERE room_id=? AND weekday=? AND lesson_no=?",(room_a,target["weekday"],lesson["lesson_no"])).fetchone():continue
+                        if room_b is not None and c.execute("SELECT 1 FROM lessons WHERE room_id=? AND weekday=? AND lesson_no=?",(room_b,absent_day.weekday(),target["lesson_no"])).fetchone():continue
+                        c.execute("INSERT OR IGNORE INTO lesson_swap_proposals(absence_request_id,absent_lesson_id,swap_lesson_id,status,created_at) VALUES(?,?,?,'proposed',?)",(req["id"],lid,target["id"],datetime.now().isoformat(timespec="seconds")))
+                        break
         c.commit()
 
 if __name__=="__main__":
