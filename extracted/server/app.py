@@ -1737,7 +1737,7 @@ class Handler(BaseHTTPRequestHandler):
                     for q in questions:
                         if not isinstance(q,dict):self.sendj(400,{"error":"Некорректный вопрос"});return
                         text=str(q.get("text"," ")).strip();opts=q.get("options");ci=q.get("correct_index")
-                        if not text or len(text)>500 or not isinstance(opts,list) or not 2<=len(opts)<=6 or any(not isinstance(x,str) or not x.strip() or len(x)>200 for x in opts) or not isinstance(ci,int) or ci<0 or ci>=len(opts):self.sendj(400,{"error":"Каждый вопрос должен иметь 2–6 вариантов и правильный вариант"});return
+                        if not text or len(text)>500 or not isinstance(opts,list) or not 2<=len(opts)<=6 or any(not isinstance(x,str) or not x.strip() or len(x)>200 for x in opts) or type(ci) is not int or ci<0 or ci>=len(opts):self.sendj(400,{"error":"Каждый вопрос должен иметь 2–6 вариантов и правильный вариант"});return
                         clean.append({"text":text,"options":[x.strip() for x in opts],"correct_index":ci})
                     if u["role"]=="teacher" and not c.execute("SELECT 1 FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?",(u["id"],class_id,subject_id)).fetchone():self.sendj(403,{"error":"Можно создавать тесты только для своего предмета и класса"});return
                     if due:
@@ -1756,7 +1756,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not a:self.sendj(404,{"error":"Тест не найден для вашего класса"});return
                     if a["due_at"] and datetime.now().isoformat(timespec="minutes")>a["due_at"]:self.sendj(400,{"error":"Срок прохождения теста истёк"});return
                     qs=json.loads(a["questions_json"])
-                    if not isinstance(answers,list) or len(answers)!=len(qs) or any(not isinstance(x,int) or x<0 or x>=len(q["options"]) for x,q in zip(answers,qs)):self.sendj(400,{"error":"Ответьте на каждый вопрос допустимым вариантом"});return
+                    if not isinstance(answers,list) or len(answers)!=len(qs) or any(type(x) is not int or x<0 or x>=len(q["options"]) for x,q in zip(answers,qs)):self.sendj(400,{"error":"Ответьте на каждый вопрос допустимым вариантом"});return
                     used=c.execute("SELECT COUNT(*) FROM assessment_attempts WHERE assessment_id=? AND student_id=?",(aid,u["id"])).fetchone()[0]
                     if used>=a["max_attempts"]:self.sendj(409,{"error":"Попытки прохождения закончились"});return
                     score=sum(1 for answer,q in zip(answers,qs) if answer==q["correct_index"]);now=datetime.now().isoformat(timespec="seconds")
