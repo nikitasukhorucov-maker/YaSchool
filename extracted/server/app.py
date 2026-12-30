@@ -208,6 +208,138 @@ SCHOOL_TEACHERS = [
     "bio": "ФИО встречается в опубликованном перечне педагогов; предмет и актуальность работы в гимназии требуют подтверждения."
   }
 ]
+# Гибкий справочник: состав и названия предметов в СГО настраиваются конкретной школой/учебным планом.
+SUBJECT_CATALOG = [
+  {
+    "category": "Начальная школа",
+    "subjects": [
+      "Русский язык",
+      "Литературное чтение",
+      "Иностранный язык",
+      "Математика",
+      "Окружающий мир",
+      "Технология",
+      "Изобразительное искусство",
+      "Музыка",
+      "Физическая культура",
+      "Основы религиозных культур и светской этики"
+    ]
+  },
+  {
+    "category": "Русский язык и литература",
+    "subjects": [
+      "Русский язык",
+      "Родной язык",
+      "Литература",
+      "Родная литература",
+      "Литературное чтение"
+    ]
+  },
+  {
+    "category": "Иностранные языки",
+    "subjects": [
+      "Английский язык",
+      "Немецкий язык",
+      "Французский язык",
+      "Испанский язык",
+      "Китайский язык",
+      "Иной иностранный язык",
+      "Второй иностранный язык"
+    ]
+  },
+  {
+    "category": "Математика и информатика",
+    "subjects": [
+      "Математика",
+      "Алгебра",
+      "Геометрия",
+      "Вероятность и статистика",
+      "Информатика",
+      "Информатика и ИКТ",
+      "Основы алгоритмизации и программирования"
+    ]
+  },
+  {
+    "category": "Естественные науки",
+    "subjects": [
+      "Окружающий мир",
+      "Биология",
+      "Физика",
+      "Химия",
+      "География",
+      "Астрономия",
+      "Естествознание"
+    ]
+  },
+  {
+    "category": "Общественные науки",
+    "subjects": [
+      "История России",
+      "Всеобщая история",
+      "История",
+      "Обществознание",
+      "Экономика",
+      "Право",
+      "Основы финансовой грамотности"
+    ]
+  },
+  {
+    "category": "Искусство и культура",
+    "subjects": [
+      "Музыка",
+      "Изобразительное искусство",
+      "Мировая художественная культура",
+      "Искусство"
+    ]
+  },
+  {
+    "category": "Технология и безопасность",
+    "subjects": [
+      "Труд (технология)",
+      "Технология",
+      "Основы безопасности и защиты Родины",
+      "Основы безопасности жизнедеятельности",
+      "Черчение"
+    ]
+  },
+  {
+    "category": "Физическая культура",
+    "subjects": [
+      "Физическая культура",
+      "Адаптивная физическая культура"
+    ]
+  },
+  {
+    "category": "Духовно-нравственная культура",
+    "subjects": [
+      "Основы религиозных культур и светской этики",
+      "Основы духовно-нравственной культуры народов России",
+      "Основы православной культуры",
+      "Основы исламской культуры",
+      "Основы буддийской культуры",
+      "Основы иудейской культуры",
+      "Основы мировых религиозных культур",
+      "Основы светской этики"
+    ]
+  },
+  {
+    "category": "Региональные, элективные и проектные курсы",
+    "subjects": [
+      "Кубановедение",
+      "Краеведение",
+      "Индивидуальный проект",
+      "Проектная деятельность",
+      "Функциональная грамотность",
+      "Финансовая грамотность",
+      "Шахматы",
+      "Профориентация",
+      "Элективный курс",
+      "Факультативный курс",
+      "Внеурочная деятельность"
+    ]
+  }
+]
+
 DEMO_MODE = os.environ.get('YASCHOOL_DEMO_MODE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 
 class ClosingConnection(sqlite3.Connection):
@@ -492,7 +624,8 @@ PAGE = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px system-ui,Arial;transition:background .18s,color .18s}header{background:var(--surface);border-bottom:1px solid var(--border);padding:15px 5%;display:flex;justify-content:space-between;align-items:center;gap:12px}.brand{font-size:22px;font-weight:850;color:#5688ff}.wrap{max-width:1100px;margin:25px auto;padding:0 16px}.card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:19px;margin-bottom:15px;box-shadow:0 8px 24px var(--shadow)}h1{font-size:25px;margin:0 0 5px}h2{font-size:18px;margin:0 0 12px}.muted{color:var(--muted);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.stat{background:var(--soft);padding:14px;border-radius:12px}.stat b{display:block;font-size:25px}input,select,textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:9px;margin:5px 0 12px;font:inherit;background:var(--input);color:var(--text)}button{border:0;border-radius:9px;background:#356df3;color:#fff;padding:9px 13px;font-weight:700;cursor:pointer;margin:2px}button.alt{background:var(--button-soft);color:var(--button-soft-text)}button.red{background:var(--danger);color:var(--danger-text)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #6794ff;outline-offset:2px}.tabs{display:flex;gap:7px;overflow-x:auto;overflow-y:hidden;margin:12px 0 18px;padding:10px 8px;position:sticky;top:0;z-index:30;background:var(--page);border:1px solid var(--border);border-radius:14px;scrollbar-width:thin;box-shadow:0 5px 18px var(--shadow);-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}.tabs button{white-space:nowrap;flex:0 0 auto;min-height:40px;padding:9px 13px;border-radius:10px;font-size:13px;font-weight:650;transition:background .15s,transform .15s}.tabs button:focus-visible{outline:3px solid #6d9cff;outline-offset:2px}.tabs button:active{transform:scale(.98)}.tabs button:nth-child(5),.tabs button:nth-child(9),.tabs button:nth-child(13),.tabs button:nth-child(17){margin-left:8px;border-left:2px solid var(--border)}.tabs .on{background:#315fc4;color:#fff;box-shadow:0 3px 9px #315fc433}.tabs button.hidden{display:none!important}@media(min-width:900px){.tabs{flex-wrap:wrap;overflow:visible;position:sticky;top:0}.tabs button{flex:0 1 auto}}@media(max-width:600px){.tabs{top:0;margin:8px -2px 14px;padding:7px 6px;border-radius:11px}.tabs button{min-height:42px;padding:10px 12px;font-size:12px}.tabs button:nth-child(5),.tabs button:nth-child(9),.tabs button:nth-child(13),.tabs button:nth-child(17){margin-left:3px}}table{width:100%;border-collapse:collapse;min-width:650px}td,th{text-align:left;padding:10px;border-bottom:1px solid var(--table-line);font-size:13px}.scroll{overflow:auto}.hidden{display:none}.tag{background:var(--tag);color:var(--tag-text);border-radius:20px;padding:4px 8px;font-size:11px}.notice{background:var(--notice);padding:11px;border-radius:10px;color:var(--notice-text);font-size:12px;margin:10px 0}.candidate{padding:12px;border:1px solid var(--border);border-radius:11px;margin:8px 0}.ok{color:#36b879}hr{border:0;border-top:1px solid var(--border)}@media(max-width:600px){header{padding:13px 16px}.wrap{margin:16px auto}.card{padding:14px}}
 .candidate{background:var(--surface);box-shadow:0 2px 10px var(--shadow)}.candidate p{line-height:1.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;align-items:stretch}.grid>.candidate{margin:0}.card h2{line-height:1.3}.muted{line-height:1.45}</style></head><body><header><div class="brand">◈ YaSchool</div><div style="display:flex;align-items:center;gap:10px"><div class="muted" id="userlabel">Школьная платформа · 19.0</div><button class="alt" id="themeToggle" type="button" onclick="toggleTheme()" aria-label="Включить тёмный режим" title="Переключить оформление">Тёмный режим</button></div></header>
 <div class="wrap"><section id="login" class="card" style="max-width:430px;margin:55px auto"><div style="display:flex;gap:8px"><button id="showLogin" type="button" onclick="showAuth('loginForm')">Вход</button><button class="alt" id="showRegister" type="button" onclick="showAuth('registerForm')">Регистрация</button></div><div id="loginForm"><h1>Вход в YaSchool</h1><p class="muted">Электронный дневник и школьная платформа</p><div class="notice">1–4 классы: вход только для родителей. 5–11 классы: вход для родителей и учеников.</div><label>Логин</label><input id="username" autocomplete="username"><label>Пароль</label><input id="password" type="password" autocomplete="current-password"><button onclick="login()">Войти</button><p class="muted" id="err" role="status" aria-live="polite">Введите данные, выданные администратором школы.</p></div><div id="registerForm" class="hidden"><h1>Регистрация в YaSchool</h1><p class="muted">Учителя получают доступ сразу после регистрации. Заявки учеников и родителей проверяет учитель.</p><hr><h2>Создать аккаунт</h2><p class="muted">Учителя получают доступ сразу. Ученики и родители — после одобрения учителя.</p><label>ФИО</label><input id="regFullName" maxlength="100"><label>Логин</label><input id="regUsername" maxlength="40"><label>Пароль (не менее 10 символов)</label><input id="regPassword" type="password" minlength="10" maxlength="128"><label>Роль</label><select id="regRole" onchange="toggleRegClass()"><option value="parent">Родитель</option><option value="student">Ученик (5–11 класс)</option><option value="teacher">Учитель</option></select><div id="regClassWrap"><label>Класс ребёнка (например, 9А)</label><input id="regClass" maxlength="3" autocomplete="off"><p class="muted">Укажите класс ребёнка для проверки заявки. Связь с аккаунтом ребёнка оформляет администрация школы.</p></div><button class="alt" onclick="submitRegistration()">Создать аккаунт / отправить заявку</button><p class="muted" id="regStatus" role="status" aria-live="polite"></p><p class="muted">Демонстрационные учётные записи предназначены только для тестирования. Не используйте их для реальных школьных данных.</p></div></section>
-<section id="app" class="hidden"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h1 id="hello">YaSchool</h1><div id="role" class="muted"></div><div id="readonlyNotice" class="muted hidden" style="margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)">Режим просмотра: вы можете смотреть школьную информацию, но не изменять оценки, расписание и задания.</div></div><button class="alt" onclick="logout()">Выйти</button></div><div class="tabs" role="navigation" aria-label="Основная навигация"><button class="on" type="button" data-tab="schedule" title="Расписание" aria-controls="schedule">Расписание</button><button class="alt" type="button" data-tab="diary" title="Дневник" aria-controls="diary">Дневник</button><button class="alt" type="button" data-tab="teachers" title="Учителя гимназии" aria-controls="teachers">Учителя гимназии</button><button class="alt" type="button" data-tab="calendar" title="Календарь" aria-controls="calendar">Календарь</button><button class="alt" type="button" data-tab="announcements" title="Объявления" aria-controls="announcements">Объявления</button><button class="alt" type="button" data-tab="notifications" title="Уведомления" aria-controls="notifications">Уведомления</button><button class="alt" type="button" data-tab="messages" title="Сообщения" aria-controls="messages">Сообщения</button><button class="alt" type="button" data-tab="materials" title="Материалы" aria-controls="materials">Материалы</button><button class="alt" type="button" data-tab="progress" title="Мой прогресс" aria-controls="progress">Мой прогресс</button><button class="alt" type="button" data-tab="attendance" title="Посещаемость" aria-controls="attendance">Посещаемость</button><button class="alt" type="button" data-tab="assessments" title="Тестирование" aria-controls="assessments">Тестирование</button><button class="alt" type="button" data-tab="finals" title="Итоговые оценки" aria-controls="finals">Итоговые оценки</button><button class="alt" type="button" data-tab="absence" title="Отсутствие учителя" aria-controls="absence">Отсутствие учителя</button><button class="alt" type="button" data-tab="requests" title="Заявки и замены" aria-controls="requests">Заявки и замены</button><button class="alt" type="button" data-tab="reports" title="Отчёты" aria-controls="reports">Отчёты</button><button class="alt" type="button" data-tab="adminpanel" title="Управление школой" aria-controls="adminpanel">Управление школой</button><button class="alt" type="button" data-tab="settings" title="Мой профиль" aria-controls="settings">Мой профиль</button></div></div>
+<section id="app" class="hidden"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h1 id="hello">YaSchool</h1><div id="role" class="muted"></div><div id="readonlyNotice" class="muted hidden" style="margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)">Режим просмотра: вы можете смотреть школьную информацию, но не изменять оценки, расписание и задания.</div></div><button class="alt" onclick="logout()">Выйти</button></div><div class="tabs" role="navigation" aria-label="Основная навигация"><button class="on" type="button" data-tab="schedule" title="Расписание" aria-controls="schedule">Расписание</button><button class="alt" type="button" data-tab="diary" title="Дневник" aria-controls="diary">Дневник</button><button class="alt" type="button" data-tab="teachers" title="Учителя гимназии" aria-controls="teachers">Учителя гимназии</button><button class="alt" type="button" data-tab="subjects" title="Учебные предметы" aria-controls="subjects">Учебные предметы</button><button class="alt" type="button" data-tab="calendar" title="Календарь" aria-controls="calendar">Календарь</button><button class="alt" type="button" data-tab="announcements" title="Объявления" aria-controls="announcements">Объявления</button><button class="alt" type="button" data-tab="notifications" title="Уведомления" aria-controls="notifications">Уведомления</button><button class="alt" type="button" data-tab="messages" title="Сообщения" aria-controls="messages">Сообщения</button><button class="alt" type="button" data-tab="materials" title="Материалы" aria-controls="materials">Материалы</button><button class="alt" type="button" data-tab="progress" title="Мой прогресс" aria-controls="progress">Мой прогресс</button><button class="alt" type="button" data-tab="attendance" title="Посещаемость" aria-controls="attendance">Посещаемость</button><button class="alt" type="button" data-tab="assessments" title="Тестирование" aria-controls="assessments">Тестирование</button><button class="alt" type="button" data-tab="finals" title="Итоговые оценки" aria-controls="finals">Итоговые оценки</button><button class="alt" type="button" data-tab="absence" title="Отсутствие учителя" aria-controls="absence">Отсутствие учителя</button><button class="alt" type="button" data-tab="requests" title="Заявки и замены" aria-controls="requests">Заявки и замены</button><button class="alt" type="button" data-tab="reports" title="Отчёты" aria-controls="reports">Отчёты</button><button class="alt" type="button" data-tab="adminpanel" title="Управление школой" aria-controls="adminpanel">Управление школой</button><button class="alt" type="button" data-tab="settings" title="Мой профиль" aria-controls="settings">Мой профиль</button></div></div>
+<div id="subjects" class="tab hidden"><div class="card"><h2>Справочник учебных предметов</h2><p class="muted">Расширенный каталог для настройки расписания, дневника и учебных планов. В Сетевом городе школы могут добавлять собственные предметы, модули, языки и элективные курсы, поэтому фактический список зависит от учебного плана.</p><input id="subjectSearch" placeholder="Поиск предмета или курса" oninput="renderSubjectCatalog()"><div id="subjectCatalogList"></div><p class="muted">Каталог — стартовый справочник YaSchool, а не официальная синхронизация с аккаунтом СГО.</p></div></div>
 <div id="teachers" class="tab hidden"><div class="card"><h2>Педагогический состав МОБУГ №2 им. И. С. Колесникова</h2><p class="muted">Справочник собран по общедоступным источникам. Текущая нагрузка и фотографии должны быть подтверждены администрацией. Поиск по ФИО, должности или предмету.</p><input id="teacherSearch" placeholder="Найти учителя или предмет" oninput="renderSchoolTeachers()"><div id="schoolTeacherList" class="grid"></div><p class="muted">Фотографии не подставляются из случайных источников. Их можно добавить после получения официальных школьных портретов и разрешения на публикацию.</p></div></div>
 <div id="schedule" class="tab"><div class="card"><h2>Расписание вашего класса</h2><div class="scroll" id="timetable"></div></div></div>
 <div id="progress" class="tab hidden"><div class="card"><h2>Учебный прогресс</h2><p class="muted">Сводка оценок, посещаемости, домашних заданий и тестирования.</p><div id="progressChildPicker" class="hidden"><label>Ученик</label><select id="progressChild"></select></div><div id="progressData">Загрузка…</div></div></div><div id="absence" class="tab hidden"><div class="card"><h2>Сообщить об отсутствии</h2><p class="muted">Учитель может отметить отсутствие и выбрать уроки, которые нужно заменить.</p><div id="absenceForm"><label>Дата</label><input id="absDate" type="date"><label>Уроки</label><div id="lessonChoices">Загрузка...</div><label>Комментарий для администрации</label><textarea id="absNote" rows="2" placeholder="Например: личные обстоятельства (не указывайте лишние личные/медицинские сведения)"></textarea><button onclick="submitAbsence()">Отправить администрации</button></div><p id="absenceDenied" class="muted hidden">Форма доступна только учителям.</p></div></div>
@@ -517,6 +650,9 @@ async function api(path,method="GET",body=null){if(me&&["student","parent"].incl
 let schoolTeacherRows=[];
 async function loadTeacherDirectory(){try{let d=await api('/api/school/teachers');schoolTeacherRows=d.rows||[];renderSchoolTeachers()}catch(e){$('schoolTeacherList').textContent=e.message}}
 function renderSchoolTeachers(){let q=($('teacherSearch')?.value||'').trim().toLocaleLowerCase('ru');let rows=schoolTeacherRows.filter(x=>(x.name+' '+x.role+' '+(x.subjects||[]).join(' ')).toLocaleLowerCase('ru').includes(q));$('schoolTeacherList').innerHTML=rows.map(x=>{let initials=x.name.split(' ').slice(0,2).map(y=>y[0]).join('');return `<div class="candidate"><div style="display:flex;gap:12px;align-items:center"><div aria-label="Фото пока не опубликовано" style="width:54px;height:54px;flex:0 0 54px;border-radius:50%;display:grid;place-items:center;background:var(--button-soft);color:var(--button-soft-text);font-weight:800;font-size:18px">${escapeHtml(initials)}</div><div><b>${escapeHtml(x.name)}</b><div class="muted">${escapeHtml(x.role)}</div></div></div><p><b>Предметы:</b> ${escapeHtml((x.subjects||[]).join(', ')||'Не указаны')}</p><p class="muted">${escapeHtml(x.bio||'Описание уточняется')}</p><span class="tag">Открытые источники · требует подтверждения</span></div>`}).join('')||'<p class="muted">По запросу ничего не найдено.</p>'}
+let subjectCatalogRows=[];
+async function loadSubjectCatalog(){try{let r=await fetch("/api/subjects");let d=await r.json();if(!r.ok)throw Error(d.error||"Не удалось загрузить каталог");subjectCatalogRows=d.categories||[];renderSubjectCatalog()}catch(e){$("subjectCatalogList").textContent=e.message}}
+function renderSubjectCatalog(){let q=($("subjectSearch")?.value||"").trim().toLocaleLowerCase("ru");let groups=subjectCatalogRows.map(g=>({...g,subjects:g.subjects.filter(x=>x.toLocaleLowerCase("ru").includes(q))})).filter(g=>g.subjects.length);$("subjectCatalogList").innerHTML=groups.map(g=>`<section class="candidate"><h3>${escapeHtml(g.category)}</h3><div class="grid">${g.subjects.map(x=>`<span class="tag">${escapeHtml(x)}</span>`).join("")}</div></section>`).join("")||"<p class=\"muted\">Ничего не найдено.</p>"}
 function showAuth(which){$("loginForm").classList.toggle("hidden",which!=="loginForm");$("registerForm").classList.toggle("hidden",which!=="registerForm");$("showLogin").classList.toggle("alt",which!=="loginForm");$("showRegister").classList.toggle("alt",which!=="registerForm")}
 function toggleRegClass(){let role=$("regRole").value;$("regClassWrap").classList.toggle("hidden",!["student","parent"].includes(role));$("regClassWrap").querySelector("label").textContent=role==="parent"?"Класс ребёнка (например, 9А)":"Класс (например, 9А)"}
 async function submitRegistration(){let payload={full_name:$("regFullName").value,username:$("regUsername").value,password:$("regPassword").value,role:$("regRole").value,class_name:$("regClass").value};try{let r=await fetch("/api/register-request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});let d=await r.json();if(!r.ok)throw Error(d.error||"Ошибка");$("regStatus").textContent=payload.role==="teacher"?"Регистрация успешна! Теперь можно войти.":"Заявка отправлена. Дождитесь одобрения учителем.";$("regPassword").value=""}catch(e){$("regStatus").textContent=e.message}}
@@ -524,7 +660,7 @@ async function login(){try{let d=await api("/api/login","POST",{username:$("user
 async function restoreSession(){try{let saved=localStorage.getItem("yaschool-auth-token");if(!saved)return;token=saved;let r=await fetch("/api/me",{headers:{"Authorization":"Bearer "+token}});if(!r.ok){localStorage.removeItem("yaschool-auth-token");token="";return}let d=await r.json();me=d.user;$("login").classList.add("hidden");$("app").classList.remove("hidden");$("userlabel").textContent=me.full_name;$("hello").textContent="Здравствуйте, "+me.full_name;$("role").textContent="Роль: "+({student:"ученик · только просмотр",teacher:"учитель · просмотр и редактирование",admin:"администрация",parent:"родитель · только просмотр"}[me.role]);$("readonlyNotice").classList.toggle("hidden",!["student","parent"].includes(me.role));document.querySelectorAll("[data-tab]").forEach(b=>{b.classList.toggle("hidden",(["student","parent"].includes(me.role)&&["absence","requests","messages"].includes(b.dataset.tab))||(me.role!=="admin"&&b.dataset.tab==="adminpanel"))});$("absenceForm").classList.toggle("hidden",me.role!=="teacher");$("absenceDenied").classList.toggle("hidden",me.role==="teacher");$("teacherRegPanel").classList.toggle("hidden",me.role!=="teacher");if(me.role==="teacher")await loadTeacherRegistrations();await refresh()}catch(e){token="";try{localStorage.removeItem("yaschool-auth-token")}catch(_){}}}
 window.addEventListener("load",restoreSession);
 async function logout(){try{await api("/api/logout","POST",{})}catch(e){}token="";try{localStorage.removeItem("yaschool-auth-token")}catch(e){}me=null;$("app").classList.add("hidden");$("login").classList.remove("hidden")}
-document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.add("hidden"));$(b.dataset.tab).classList.remove("hidden");document.querySelectorAll("[data-tab]").forEach(x=>{x.classList.remove("on");x.classList.add("alt")});b.classList.add("on");b.classList.remove("alt");if(b.dataset.tab==="teachers")loadTeacherDirectory();if(b.dataset.tab==="adminpanel")loadAdmin();if(b.dataset.tab==="requests"&&me.role==="teacher")loadTeacherRegistrations();if(b.dataset.tab==="assessments")loadAssessments()});
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.add("hidden"));$(b.dataset.tab).classList.remove("hidden");document.querySelectorAll("[data-tab]").forEach(x=>{x.classList.remove("on");x.classList.add("alt")});b.classList.add("on");b.classList.remove("alt");if(b.dataset.tab==="teachers")loadTeacherDirectory();if(b.dataset.tab==="subjects")loadSubjectCatalog();if(b.dataset.tab==="adminpanel")loadAdmin();if(b.dataset.tab==="requests"&&me.role==="teacher")loadTeacherRegistrations();if(b.dataset.tab==="assessments")loadAssessments()});
 async function refresh(){await loadLessons();await loadProgress();await loadRequests();await loadNotifications();await loadPeople();await loadAnnouncements();await loadAcademic();await loadCalendar();await loadMaterials();if(["teacher","admin"].includes(me.role))await loadReports();await loadFinalGrades();await loadAssessments()}
 async function loadProgress(studentId=null){try{let picker=$('progressChildPicker');if(['teacher','admin'].includes(me.role)&&!studentId){picker.classList.remove('hidden');let people=me.role==='admin'?await api('/api/admin/people'):await api('/api/people');let rows=people.rows.filter(x=>x.role==='student'||x.role_label==='ученик');$('progressChild').innerHTML=rows.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join('');if(!rows.length){$('progressData').textContent='Нет доступных учеников.';return}$('progressChild').onchange=()=>loadProgress(+$('progressChild').value);studentId=+$('progressChild').value}else if(me.role==='parent'){picker.classList.remove('hidden')}let q=studentId?'?student_id='+studentId:'';let d=await api('/api/progress'+q);if(me.role==='parent'){$('progressChild').innerHTML=(d.children||[]).map(x=>`<option value="${x.id}" ${d.student&&x.id===d.student.id?'selected':''}>${escapeHtml(x.full_name)}</option>`).join('');$('progressChild').onchange=()=>loadProgress(+$('progressChild').value)}if(!d.student){$('progressData').textContent='Нет связанных учеников. Обратитесь к администрации школы, чтобы связать родительский аккаунт с ребёнком.';return}let g=d.grades.map(x=>`<div class="candidate"><b>${escapeHtml(x.subject)}</b> · средний балл: <b>${x.average??'—'}</b> · оценок: ${x.count}</div>`).join('');let a=d.attendance,h=d.homework,t=d.tests;let trend=d.grade_trend||[];let bars=trend.length?`<div class="candidate"><div style="display:flex;align-items:end;gap:8px;height:130px;padding:8px 0;border-bottom:1px solid var(--border)">${trend.map(x=>`<div title="${escapeHtml(x.month)}: ${x.average} (${x.count} оценок)" style="flex:1;min-width:0;height:${Math.max(4,Number(x.average||0)*20)}%;background:var(--accent);border-radius:5px 5px 0 0"></div>`).join('')}</div><div style="display:flex;gap:8px">${trend.map(x=>`<span class="muted" style="flex:1;text-align:center;font-size:11px">${escapeHtml(x.month.slice(5))}</span>`).join('')}</div>${trend.map(x=>`<p class="muted">${escapeHtml(x.month)}: <b>${x.average}</b> · ${x.count} оценок</p>`).join('')}</div>`:'<p class="muted">Для динамики пока недостаточно оценок с датами.</p>';let terms=Object.entries(d.term_comparison||{}).map(([subject,items])=>{let name=(d.grades.find(x=>String(x.subject_id)===subject)||{}).subject||'Предмет';return `<div class="candidate"><b>${escapeHtml(name)}</b><p>${items.map(x=>escapeHtml(x.school_year+' · '+x.period+': '+x.grade)).join(' | ')}</p></div>`}).join('');$('progressData').innerHTML=`<h3>${escapeHtml(d.student.full_name)}</h3><div class="grid"><div class="stat"><b>${d.overall_average??'—'}</b>Средний балл</div><div class="stat"><b>${a.present}</b>Присутствий</div><div class="stat"><b>${a.absent}</b>Пропусков</div><div class="stat"><b>${h.reviewed}/${h.total}</b>Работ проверено</div><div class="stat"><b>${t.completed}</b>Тестов пройдено</div><div class="stat"><b>${t.average_percent??'—'}%</b>Средний результат тестов</div></div><h3>По предметам</h3>${g||'<p class="muted">Оценок пока нет.</p>'}<h3>Динамика среднего балла (до 12 месяцев)</h3>${bars}<h3>Итоговые оценки по четвертям</h3>${terms||'<p class="muted">Итоговые оценки пока не выставлены.</p>'}<h3>Домашние задания</h3><p class="muted">Сдано: ${h.submitted} · На проверке: ${h.pending} · Возвращено: ${h.returned}</p>`}catch(e){$('progressData').textContent=e.message}}
 async function loadLessons(){let chosen=$("attDate").value||new Date().toISOString().slice(0,10);let d=await api("/api/lessons?date="+chosen);let days=["Понедельник","Вторник","Среда","Четверг","Пятница"];$("timetable").innerHTML=days.map((day,i)=>`<h3>${day}</h3><table><tr><th>№</th><th>Время</th><th>Предмет</th><th>Учитель</th><th>Кабинет</th><th>Статус</th></tr>${d.rows.filter(x=>x.weekday===i).map(x=>`<tr><td>${x.lesson_no}</td><td>${x.start_time}–${x.end_time}</td><td>${x.subject}</td><td>${x.teacher}</td><td>${x.room||"—"}</td><td>${x.substitute?`<span class="tag">Замена: ${x.substitute}</span>`:"По расписанию"}</td></tr>`).join("")}</table>`).join("");
@@ -661,6 +797,8 @@ class Handler(BaseHTTPRequestHandler):
             b=PAGE.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.send_header("X-Content-Type-Options","nosniff");self.send_header("Referrer-Policy","same-origin");self.send_header("X-Frame-Options","DENY");self.send_header("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");self.send_header("Permissions-Policy","camera=(), microphone=(), geolocation=()");self.send_header("Cross-Origin-Resource-Policy","same-origin");self.send_header("Cross-Origin-Opener-Policy","same-origin");self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b);return
         if path=="/api/school/teachers":
             self.sendj(200,{"school":"МОБУГ №2 им. И. С. Колесникова, г. Новокубанск","rows":[dict(x,verified=False,photo_url=None) for x in SCHOOL_TEACHERS],"source_note":"Открытые муниципальные и профессиональные публикации; требуется сверка администрацией школы."}); return
+        if path=="/api/subjects":
+            self.sendj(200,{"categories":SUBJECT_CATALOG,"source_note":"Базовый расширенный каталог YaSchool по учебным предметам и курсам, встречающимся в конфигурациях СГО. Это не выгрузка закрытой базы СГО: конкретный перечень, сокращения и обязательность задаются школой и учебным планом."}); return
         u=self.require()
         if not u:return
         with conn() as c:
