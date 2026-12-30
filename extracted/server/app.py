@@ -1438,7 +1438,18 @@ class Handler(BaseHTTPRequestHandler):
                             if new<best-0.001:best=new;accepted+=1;continue
                         a["weekday"],a["lesson_no"],b["weekday"],b["lesson_no"]=old
                     if accepted:
-                        c.executemany("UPDATE lessons SET weekday=?,lesson_no=? WHERE id=?",[(z["weekday"],z["lesson_no"],z["id"]) for z in rows])
+                        updates=[]
+                        for z in rows:
+                            grade=class_grade(z["class_name"]);mins=cfg["lesson_minutes"]
+                            if grade==1:mins=35 if date.today().month in (9,10,11,12) else 40
+                            start_min=int(cfg["start_time"][:2])*60+int(cfg["start_time"][3:])
+                            for no in range(1,z["lesson_no"]):
+                                start_min+=mins+(cfg["long_break_minutes"] if (grade==1 and no==2) else (cfg["long_break_minutes"] if no==cfg["long_break_after"] else cfg["short_break_minutes"]))
+                            end_min=start_min+mins
+                            if end_min>19*60:
+                                self.sendj(400,{"error":"После перестановки уроки выйдут за пределы 19:00. Измените звонки."});return
+                            updates.append((z["weekday"],z["lesson_no"],f"{start_min//60:02d}:{start_min%60:02d}",f"{end_min//60:02d}:{end_min%60:02d}",z["id"]))
+                        c.executemany("UPDATE lessons SET weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?",updates)
                     audit(c,u["id"],"timetable_auto_arranged",f"lessons={len(rows)}; swaps={accepted}")
                     c.commit();self.sendj(200,{"ok":True,"lessons":len(rows),"improvements":accepted,"message":"Расписание оптимизировано: предметы, учителя и недельное количество уроков сохранены."});return
                 if path=="/api/admin/lessons":
