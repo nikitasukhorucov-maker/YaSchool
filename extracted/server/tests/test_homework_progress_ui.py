@@ -4,7 +4,7 @@ import app
 
 class HomeworkProgressUiTests(unittest.TestCase):
     def test_academic_homework_includes_submission_state(self):
-        self.assertIn("hs.status submission_status", app.PAGE if hasattr(app, "PAGE") else open(app.__file__, encoding="utf-8").read())
+        self.assertIn("hs.status submission_status", open(app.__file__, encoding="utf-8").read())
         source = open(app.__file__, encoding="utf-8").read()
         self.assertIn('LEFT JOIN homework_submissions hs ON hs.homework_id=h.id AND hs.student_id=?', source)
         self.assertIn('hs.teacher_comment', source)
