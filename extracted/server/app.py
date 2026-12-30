@@ -705,9 +705,10 @@ $("peer").addEventListener("change",loadThread);
 async function sendMessage(){try{let body=$("messageBody").value.trim(),peer_id=+$("peer").value;if(!body)return;await api("/api/messages","POST",{peer_id,body});$("messageBody").value="";await loadThread()}catch(e){alert(e.message)}}
 async function loadAnnouncements(){let d=await api("/api/announcements");$("announcementList").innerHTML=d.rows.map(a=>`<div class="candidate"><b>${escapeHtml(a.title)}</b><p style="white-space:pre-wrap">${escapeHtml(a.body)}</p><span class="muted">${escapeHtml(a.author)} · ${a.created_at} · ${a.audience_label}</span></div>`).join("")||"<p class='muted'>Объявлений пока нет.</p>";$("announcementComposer").classList.toggle("hidden",!["admin","teacher"].includes(me.role))}
 async function publishAnnouncement(){try{await api("/api/announcements","POST",{title:$("annTitle").value,body:$("annBody").value,audience:$("annAudience").value});$("annTitle").value="";$("annBody").value="";await loadAnnouncements();alert("Объявление опубликовано")}catch(e){alert(e.message)}}
-async function loadAcademic(){let d=await api("/api/academic");$("childPicker").classList.toggle("hidden",me.role!=="parent");if(me.role==="parent"){$("childSelect").innerHTML=d.children.map(c=>`<option value="${c.id}">${escapeHtml(c.full_name)}</option>`).join("");$("childSelect").onchange=()=>loadChildAcademic(+$("childSelect").value);if(d.children.length)await loadChildAcademic(d.children[0].id)}else{renderAcademic(d)}$("gradeComposer").classList.toggle("hidden",me.role!=="teacher"&&me.role!=="admin");$("homeworkComposer").classList.toggle("hidden",me.role!=="teacher"&&me.role!=="admin");await loadSubmissions();if(me.role==="teacher"||me.role==="admin"){let p=await api("/api/people");let kids=p.rows.filter(x=>x.role_label==="ученик");$("gradeStudent").innerHTML=kids.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join("");let subjects=d.subjects||[];["gradeSubject","hwSubject","matSubject"].forEach(id=>$(id).innerHTML=subjects.map(s=>`<option value="${s.id}">${escapeHtml(s.name)}</option>`).join(""));$("materialComposer").classList.remove("hidden");$("eventComposer").classList.remove("hidden")}}
+async function loadAcademic(){let d=await api("/api/academic");$("childPicker").classList.toggle("hidden",me.role!=="parent");if(me.role==="parent"){$("childSelect").innerHTML=d.children.map(c=>`<option value="${c.id}">${escapeHtml(c.full_name)}</option>`).join("");$("childSelect").onchange=()=>loadChildAcademic(+$("childSelect").value);if(d.children.length)await loadChildAcademic(d.children[0].id)}else{renderAcademic(d)}$("gradeComposer").classList.toggle("hidden",me.role!=="teacher"&&me.role!=="admin");$("homeworkComposer").classList.toggle("hidden",me.role!=="teacher"&&me.role!=="admin");await loadSubmissions();if(me.role==="teacher"||me.role==="admin"){let p=await api("/api/people");let kids=p.rows.filter(x=>x.role_label==="ученик");$("gradeStudent").innerHTML=kids.map(x=>`<option value="${x.id}">${escapeHtml(x.full_name)}</option>`).join("");$("gradeStudent").onchange=()=>loadChildAcademic(+$("gradeStudent").value);if(kids.length)await loadChildAcademic(kids[0].id);let subjects=d.subjects||[];["gradeSubject","hwSubject","matSubject"].forEach(id=>$(id).innerHTML=subjects.map(s=>`<option value="${s.id}">${escapeHtml(s.name)}</option>`).join(""));$("materialComposer").classList.remove("hidden");$("eventComposer").classList.remove("hidden")}}
 async function loadChildAcademic(id){let d=await api("/api/academic?student_id="+id);renderAcademic(d)}
-function renderAcademic(d){$("academicData").innerHTML="<h3>Оценки</h3>"+(d.grades||[]).map(g=>`<div class="candidate"><b>${escapeHtml(g.subject)}</b> · оценка <b>${g.grade}</b><p class="muted">${escapeHtml(g.teacher)} · ${g.created_at}</p></div>`).join("")||"<p class='muted'>Оценок пока нет.</p>";$("homeworkData").innerHTML="<h3>Домашние задания</h3>"+(d.homework||[]).map(h=>`<div class="candidate"><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.description)}</p><span class="muted">${escapeHtml(h.subject)} · срок: ${h.due_date}</span></div>`).join("")||"<p class='muted'>Домашних заданий пока нет.</p>"}
+function renderAcademic(d){let avgs=d.subject_averages||[];let table='<h3>Оценки по предметам</h3><div class="scroll"><table><thead><tr><th>Предмет</th><th>Все оценки</th><th>Средний балл</th></tr></thead><tbody>'+avgs.map(a=>{let marks=(d.grades||[]).filter(g=>g.subject_id===a.subject_id).map(g=>g.grade).join(', ');return '<tr><td>'+escapeHtml(a.subject)+'</td><td>'+escapeHtml(marks||'—')+'</td><td><b>'+a.average.toFixed(2)+'</b></td></tr>'}).join('')+'</tbody></table></div>';let canEdit=['teacher','admin'].includes(me.role);$("academicData").innerHTML=table+'<h3 style="margin-top:18px">Журнал оценок</h3>'+((d.grades||[]).map(g=>'<div class="candidate"><b>'+escapeHtml(g.subject)+'</b> · оценка <b>'+g.grade+'</b><p class="muted">'+escapeHtml(g.teacher)+' · '+escapeHtml(g.created_at)+'</p>'+(canEdit?'<button class="alt" onclick="editGrade('+g.id+','+g.grade+',\''+escapeHtml(g.comment||'').replace(/'/g,"&#39;")+'\')">Изменить оценку</button>':'')+'</div>').join('')||"<p class='muted'>Оценок пока нет.</p>");$("homeworkData").innerHTML="<h3>Домашние задания</h3>"+(d.homework||[]).map(h=>`<div class="candidate"><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.description)}</p><span class="muted">${escapeHtml(h.subject)} · срок: ${h.due_date}</span></div>`).join("")||"<p class='muted'>Домашних заданий пока нет.</p>"}
+async function editGrade(id,current,comment){let value=prompt('Новая оценка (1–5):',String(current));if(value===null)return;let grade=Number(value);if(!Number.isInteger(grade)||grade<1||grade>5){alert('Оценка должна быть целым числом от 1 до 5');return}try{let studentId=Number($('gradeStudent').value);if(me.role==='student'||me.role==='parent')throw Error('Изменять оценки могут только учителя');let d=await api('/api/academic?student_id='+studentId);let row=(d.grades||[]).find(x=>x.id===id);if(!row)throw Error('Не удалось определить ученика и предмет оценки');await api('/api/grades','POST',{grade_id:id,student_id:studentId,subject_id:row.subject_id,grade,comment:row.comment||''});await loadAcademic();alert('Оценка изменена, уведомление отправлено')}catch(e){alert(e.message)}}
 async function loadSubmissions(){try{let d=await api('/api/homework/submissions');let labels={submitted:'На проверке',reviewed:'Проверено',returned:'Нужно доработать'};$('submissionList').innerHTML=d.rows.map(x=>`<div class="candidate"><b>${escapeHtml(x.homework_title)}</b> · ${escapeHtml(x.student_name||'Вы')}<p style="white-space:pre-wrap">${escapeHtml(x.answer)}</p><span class="tag">${labels[x.status]||x.status}</span>${x.teacher_comment?`<p><b>Комментарий учителя:</b> ${escapeHtml(x.teacher_comment)}</p>`:''}<div class="muted">Отправлено: ${escapeHtml(x.submitted_at)}</div></div>`).join('')||'<p class="muted">Отправленных работ пока нет.</p>';if(me.role==='student'){$('submissionComposer').classList.remove('hidden');$('reviewComposer').classList.add('hidden');$('submissionHomework').innerHTML=d.homework.map(h=>`<option value="${h.id}">${escapeHtml(h.title)} · ${escapeHtml(h.subject)} · до ${h.due_date}</option>`).join('');$('submissionComposer').classList.toggle('hidden',!d.homework.length)}else if(['teacher','admin'].includes(me.role)){$('submissionComposer').classList.add('hidden');$('reviewComposer').classList.remove('hidden');$('reviewList').innerHTML=d.rows.filter(x=>x.status==='submitted').map(x=>`<div class="candidate"><b>${escapeHtml(x.homework_title)}</b> · ${escapeHtml(x.student_name)}<p style="white-space:pre-wrap">${escapeHtml(x.answer)}</p><label>Комментарий</label><input id="reviewComment${x.id}" maxlength="500"><button onclick="reviewSubmission(${x.id},'reviewed')">Проверено</button><button class="alt" onclick="reviewSubmission(${x.id},'returned')">Вернуть на доработку</button></div>`).join('')||'<p class="muted">Новых работ на проверку нет.</p>'}else{$('submissionComposer').classList.add('hidden');$('reviewComposer').classList.add('hidden')}}catch(e){$('submissionList').textContent=e.message}}
 async function submitHomework(){try{await api('/api/homework/submit','POST',{homework_id:+$('submissionHomework').value,answer:$('submissionAnswer').value});$('submissionAnswer').value='';await loadSubmissions();alert('Работа отправлена учителю')}catch(e){alert(e.message)}}
 async function reviewSubmission(id,status){try{await api('/api/homework/review','POST',{submission_id:id,status,teacher_comment:$('reviewComment'+id).value});await loadSubmissions();alert('Результат проверки сохранён')}catch(e){alert(e.message)}}
@@ -932,12 +933,14 @@ class Handler(BaseHTTPRequestHandler):
                 if student_id:
                     st=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student'",(student_id,)).fetchone()
                     if st and (u["role"] in ("admin","teacher") or u["role"]=="student" and student_id==u["id"] or u["role"]=="parent" and student_id in [x["student_id"] for x in c.execute("SELECT student_id FROM parent_links WHERE parent_id=?",(u["id"],)).fetchall()]):
-                        grades=[dict(x) for x in c.execute("""SELECT g.grade,g.comment,g.created_at,s.name subject,t.full_name teacher FROM grades g
+                        grades=[dict(x) for x in c.execute("""SELECT g.id,g.subject_id,g.grade,g.comment,g.created_at,s.name subject,t.full_name teacher FROM grades g
                           JOIN subjects s ON s.id=g.subject_id JOIN users t ON t.id=g.teacher_id WHERE g.student_id=? ORDER BY g.id DESC""",(student_id,)).fetchall()]
+                        subject_averages=[dict(x) for x in c.execute("""SELECT s.id subject_id,s.name subject,COUNT(g.id) count,ROUND(AVG(g.grade),2) average
+                          FROM grades g JOIN subjects s ON s.id=g.subject_id WHERE g.student_id=? GROUP BY s.id ORDER BY s.name""",(student_id,)).fetchall()]
                         homework=[dict(x) for x in c.execute("""SELECT h.title,h.description,h.due_date,s.name subject FROM homework h
                           JOIN subjects s ON s.id=h.subject_id WHERE h.class_id=? ORDER BY h.due_date""",(st["class_id"],)).fetchall()]
                 subjects=[dict(x) for x in c.execute("SELECT id,name FROM subjects ORDER BY name").fetchall()] if u["role"] in ("teacher","admin") else []
-                result={"grades":grades,"homework":homework,"subjects":subjects}
+                result={"grades":grades,"homework":homework,"subjects":subjects,"subject_averages":subject_averages if student_id and 'subject_averages' in locals() else []}
                 if u["role"]=="parent":result["children"]=[dict(x) for x in children]
                 self.sendj(200,result)
             elif path=="/api/attendance":
@@ -1635,16 +1638,41 @@ class Handler(BaseHTTPRequestHandler):
                     audit(c,u["id"],"homework_reviewed",f"submission={sid}; status={status}");c.commit();self.sendj(200,{"ok":True})
                 elif path=="/api/grades":
                     if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
-                    sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));grade=int(data.get("grade",0))
-                    student=c.execute("SELECT id,class_id FROM users WHERE id=? AND role='student'",(sid,)).fetchone()
-                    subject=c.execute("SELECT id FROM subjects WHERE id=?",(subid,)).fetchone()
+                    try:
+                        sid=int(data.get("student_id",0));subid=int(data.get("subject_id",0));grade=int(data.get("grade",0))
+                        grade_id=int(data.get("grade_id",0) or 0)
+                    except (TypeError,ValueError):
+                        self.sendj(400,{"error":"Проверьте ученика, предмет и оценку"});return
+                    student=c.execute("SELECT id,class_id,full_name FROM users WHERE id=? AND role='student' AND active=1",(sid,)).fetchone()
+                    subject=c.execute("SELECT id,name FROM subjects WHERE id=?",(subid,)).fetchone()
                     if not student or not subject or grade not in range(1,6):self.sendj(400,{"error":"Проверьте ученика, предмет и оценку"});return
                     if u["role"]=="teacher" and not c.execute("SELECT id FROM lessons WHERE teacher_id=? AND class_id=? AND subject_id=?",(u["id"],student["class_id"],subid)).fetchone():
-                        self.sendj(403,{"error":"Вы можете выставлять оценки только по своему предмету и классу"});return
-                    c.execute("INSERT INTO grades(student_id,teacher_id,subject_id,grade,comment,created_at) VALUES(?,?,?,?,?,?)",
-                              (sid,u["id"],subid,grade,str(data.get("comment",""))[:250],datetime.now().isoformat(timespec="seconds")))
-                    audit(c,u["id"],"grade_added",f"student={sid}; subject={subid}")
-                    c.commit();self.sendj(201,{"ok":True})
+                        self.sendj(403,{"error":"Вы можете выставлять и изменять оценки только по своему предмету и классу"});return
+                    now=datetime.now().isoformat(timespec="seconds")
+                    if grade_id:
+                        existing=c.execute("SELECT id,student_id,teacher_id,subject_id,grade FROM grades WHERE id=?",(grade_id,)).fetchone()
+                        if not existing:self.sendj(404,{"error":"Оценка не найдена"});return
+                        if existing["student_id"]!=sid or existing["subject_id"]!=subid:self.sendj(400,{"error":"Ученик и предмет не совпадают с выбранной оценкой"});return
+                        if u["role"]=="teacher" and existing["teacher_id"]!=u["id"]:
+                            self.sendj(403,{"error":"Изменять можно только оценки, выставленные вами"});return
+                        old_grade=existing["grade"]
+                        c.execute("UPDATE grades SET grade=?,comment=?,created_at=? WHERE id=?",(grade,str(data.get("comment",""))[:250],now,grade_id))
+                        audit(c,u["id"],"grade_changed",f"grade_id={grade_id}; student={sid}; subject={subid}; old={old_grade}; new={grade}")
+                        title="Оценка изменена"
+                        body=f"Учитель изменил оценку по предмету «{subject['name']}»: {old_grade} → {grade}."
+                        status=200
+                    else:
+                        cur=c.execute("INSERT INTO grades(student_id,teacher_id,subject_id,grade,comment,created_at) VALUES(?,?,?,?,?,?)",
+                              (sid,u["id"],subid,grade,str(data.get("comment",""))[:250],now))
+                        grade_id=cur.lastrowid
+                        audit(c,u["id"],"grade_added",f"student={sid}; subject={subid}; grade={grade}")
+                        title="Выставлена новая оценка"
+                        body=f"По предмету «{subject['name']}» выставлена оценка: {grade}."
+                        status=201
+                    recipients={sid}
+                    recipients.update(x["parent_id"] for x in c.execute("SELECT parent_id FROM parent_links WHERE student_id=?",(sid,)).fetchall())
+                    c.executemany("INSERT INTO notifications(user_id,title,body,created_at,is_read) VALUES(?,?,?,?,0)",[(rid,title,body,now) for rid in recipients if rid!=u["id"]])
+                    c.commit();self.sendj(status,{"ok":True,"grade_id":grade_id,"changed":bool(data.get("grade_id"))})
                 elif path=="/api/homework":
                     if u["role"] not in ("teacher","admin"):self.sendj(403,{"error":"Недостаточно прав"});return
                     title=str(data.get("title","")).strip();desc=str(data.get("description","")).strip();due=date.fromisoformat(str(data.get("due_date","")))
