@@ -9,7 +9,8 @@ from urllib.parse import urlparse, parse_qs
 import sqlite3, json, hashlib, secrets, hmac, re
 from pathlib import Path
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+import random
 import io, tempfile, time
 from collections import defaultdict, deque
 
@@ -505,6 +506,20 @@ def init_db():
           changed_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
           UNIQUE(lesson_id,original_date));
         CREATE INDEX IF NOT EXISTS idx_lesson_date_changes_new_date ON lesson_date_changes(new_date);
+        CREATE TABLE IF NOT EXISTS timetable_settings(
+          id INTEGER PRIMARY KEY CHECK(id=1), start_time TEXT NOT NULL DEFAULT '08:00',
+          lesson_minutes INTEGER NOT NULL DEFAULT 45, short_break_minutes INTEGER NOT NULL DEFAULT 10,
+          long_break_after INTEGER NOT NULL DEFAULT 3, long_break_minutes INTEGER NOT NULL DEFAULT 20,
+          updated_by INTEGER REFERENCES users(id), updated_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS lesson_swap_proposals(
+          id INTEGER PRIMARY KEY, absence_request_id INTEGER NOT NULL REFERENCES absence_requests(id) ON DELETE CASCADE,
+          absent_lesson_id INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+          swap_lesson_id INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+          status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN ('proposed','approved','rejected')),
+          created_at TEXT NOT NULL, approved_by INTEGER REFERENCES users(id),
+          UNIQUE(absence_request_id,absent_lesson_id,swap_lesson_id)
+        );
         CREATE TABLE IF NOT EXISTS learning_materials(
           id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL REFERENCES users(id),
           class_id INTEGER NOT NULL REFERENCES classes(id), subject_id INTEGER NOT NULL REFERENCES subjects(id),
@@ -512,6 +527,7 @@ def init_db():
           created_at TEXT NOT NULL
         );
         """)
+        c.execute("INSERT OR IGNORE INTO timetable_settings(id,start_time,lesson_minutes,short_break_minutes,long_break_after,long_break_minutes) VALUES(1,'08:00',45,10,3,20)")
         # Подготовить параллели 1–11 классов с отдельными буквами.
         for grade in range(1, 12):
             for letter in CLASS_LETTERS:
@@ -1052,7 +1068,8 @@ class Handler(BaseHTTPRequestHandler):
                 lessons=c.execute("""SELECT l.id,l.class_id,l.subject_id,l.teacher_id,l.room_id,l.weekday,l.lesson_no,l.start_time,l.end_time,cl.name class_name,s.name subject,t.full_name teacher,r.name room
                   FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id JOIN users t ON t.id=l.teacher_id LEFT JOIN rooms r ON r.id=l.room_id
                   ORDER BY l.weekday,l.lesson_no,cl.name""").fetchall()
-                self.sendj(200,{"classes":[dict(x) for x in classes],"subjects":[dict(x) for x in subjects],"teachers":[dict(x) for x in teachers],"rooms":[dict(x) for x in rooms],"lessons":[dict(x) for x in lessons]})
+                settings=c.execute("SELECT start_time,lesson_minutes,short_break_minutes,long_break_after,long_break_minutes FROM timetable_settings WHERE id=1").fetchone()
+                self.sendj(200,{"classes":[dict(x) for x in classes],"subjects":[dict(x) for x in subjects],"teachers":[dict(x) for x in teachers],"rooms":[dict(x) for x in rooms],"lessons":[dict(x) for x in lessons],"settings":dict(settings) if settings else {"start_time":"08:00","lesson_minutes":45,"short_break_minutes":10,"long_break_after":3,"long_break_minutes":20}})
             elif path=="/api/admin/classes":
                 if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может управлять классами"});return
                 rows=c.execute("SELECT cl.id,cl.name,COUNT(us.id) student_count FROM classes cl LEFT JOIN users us ON us.class_id=cl.id AND us.role='student' AND us.active=1 GROUP BY cl.id ORDER BY cl.name").fetchall()
@@ -1305,6 +1322,113 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute("UPDATE notifications SET is_read=1 WHERE user_id=? AND is_read=0",(u["id"],))
                         audit(c,u["id"],"notifications_marked_read","Все уведомления отмечены прочитанными")
                     c.commit();self.sendj(200,{"ok":True});return
+                if path=="/api/admin/timetable-settings":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Настройки звонков доступны только администрации"});return
+                    start=str(data.get("start_time","08:00")); duration=int(data.get("lesson_minutes",45))
+                    short_break=int(data.get("short_break_minutes",10)); long_after=int(data.get("long_break_after",3))
+                    long_break=int(data.get("long_break_minutes",20))
+                    if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]",start) or start<"08:00" or duration not in range(35,46) or short_break<10 or short_break>30 or long_after not in (2,3) or long_break not in range(20,31):
+                        self.sendj(400,{"error":"Начало не ранее 08:00; урок 35–45 минут; перемена 10–30 минут; большая перемена 20–30 минут"});return
+                    cfg={"start_time":start,"lesson_minutes":duration,"short_break_minutes":short_break,"long_break_after":long_after,"long_break_minutes":long_break}
+                    rows=c.execute("SELECT l.id,l.lesson_no,cl.name class_name FROM lessons l JOIN classes cl ON cl.id=l.class_id").fetchall()
+                    changes=[]
+                    for row in rows:
+                        grade=class_grade(row["class_name"]); mins=duration
+                        if grade==1: mins=35 if date.today().month in (9,10,11,12) else 40
+                        start_min=int(start[:2])*60+int(start[3:])
+                        for no in range(1,int(row["lesson_no"])):
+                            start_min+=mins+(long_break if (grade==1 and no==2) else (long_break if no==long_after else short_break))
+                        end_min=start_min+mins
+                        if end_min>19*60:
+                            self.sendj(400,{"error":"Занятия выйдут за пределы 19:00. Уменьшите длительность или измените начало."});return
+                        st=f"{start_min//60:02d}:{start_min%60:02d}"; en=f"{end_min//60:02d}:{end_min%60:02d}"
+                        changes.append((st,en,row["id"]))
+                    c.execute("INSERT INTO timetable_settings(id,start_time,lesson_minutes,short_break_minutes,long_break_after,long_break_minutes,updated_by,updated_at) VALUES(1,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET start_time=excluded.start_time,lesson_minutes=excluded.lesson_minutes,short_break_minutes=excluded.short_break_minutes,long_break_after=excluded.long_break_after,long_break_minutes=excluded.long_break_minutes,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+                      (start,duration,short_break,long_after,long_break,u["id"],datetime.now().isoformat(timespec="seconds")))
+                    c.executemany("UPDATE lessons SET start_time=?,end_time=? WHERE id=?",changes)
+                    audit(c,u["id"],"timetable_bells_updated",json.dumps(cfg,ensure_ascii=False))
+                    c.commit();self.sendj(200,{"ok":True,"settings":cfg,"updated_lessons":len(changes)});return
+                if path=="/api/admin/timetable/auto-arrange":
+                    if u["role"]!="admin":self.sendj(403,{"error":"Автораспределение доступно только администрации"});return
+                    rows=[dict(x) for x in c.execute("""SELECT l.id,l.class_id,l.subject_id,l.teacher_id,l.room_id,l.weekday,l.lesson_no,l.start_time,l.end_time,
+                        cl.name class_name,s.name subject FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id""").fetchall()]
+                    if not rows:self.sendj(400,{"error":"Сначала внесите недельную нагрузку классов и назначьте квалификацию учителям."});return
+                    weekly={1:21,2:23,3:23,4:23,5:29,6:30,7:32,8:33,9:33,10:34,11:34}
+                    by_class=defaultdict(list)
+                    for x in rows:by_class[x["class_id"]].append(x)
+                    for cid,items in by_class.items():
+                        grade=class_grade(items[0]["class_name"])
+                        if len(items)>weekly.get(grade,34):
+                            self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: {len(items)} уроков превышают недельный максимум для пятидневки ({weekly.get(grade,34)}).'});return
+                        daily=defaultdict(list)
+                        for x in items:daily[x["weekday"]].append(x)
+                        base=3 if grade==1 and date.today().month in (9,10) else (4 if grade==1 else (5 if grade<=4 else (6 if grade<=6 else 7)))
+                        over=[]
+                        for day,lessons in daily.items():
+                            if len(lessons)>base:
+                                ordered=sorted(lessons,key=lambda z:z["lesson_no"])
+                                if len(lessons)!=base+1 or grade==1 or "физ" not in ordered[-1]["subject"].lower():over.append(day)
+                        if over:
+                            self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: превышено допустимое число уроков в день. Проверьте нагрузку.'});return
+                    cfgrow=c.execute("SELECT * FROM timetable_settings WHERE id=1").fetchone()
+                    cfg=dict(cfgrow) if cfgrow else {"start_time":"08:00","lesson_minutes":45,"short_break_minutes":10,"long_break_after":3,"long_break_minutes":20}
+                    weights={"математ":5,"алгебр":5,"геометр":5,"физик":5,"хими":5,"русск":4,"иностран":4,"англий":4,"истори":3,"литерат":3,"биолог":3,"географ":3,"информат":3,"обществ":3,"физическ":1,"музык":1,"изобраз":1,"технолог":2,"труд":2}
+                    def difficulty(name):
+                        low=name.lower()
+                        for key,val in weights.items():
+                            if key in low:return val
+                        return 3
+                    def free_slots(test_rows):
+                        teachers=set();rooms=set()
+                        for z in test_rows:
+                            k=(z["weekday"],z["lesson_no"],z["teacher_id"])
+                            if k in teachers:return False
+                            teachers.add(k)
+                            if z["room_id"] is not None:
+                                rk=(z["weekday"],z["lesson_no"],z["room_id"])
+                                if rk in rooms:return False
+                                rooms.add(rk)
+                        return True
+                    def score(test_rows):
+                        total=0.0; cls=defaultdict(list); tch=defaultdict(list)
+                        for z in test_rows:cls[z["class_id"]].append(z);tch[z["teacher_id"]].append(z)
+                        for cid,items in cls.items():
+                            days=defaultdict(list)
+                            for z in items:days[z["weekday"]].append(z)
+                            daycounts=[]
+                            for day in range(5):
+                                arr=sorted(days[day],key=lambda q:q["lesson_no"]);daycounts.append(len(arr))
+                                load=sum(difficulty(q["subject"]) for q in arr)
+                                total+=len(arr)*len(arr)*1.6+load*load*0.035
+                                seen=defaultdict(int)
+                                for pos,z in enumerate(arr):
+                                    d=difficulty(z["subject"]);seen[z["subject"]]+=1
+                                    total+=max(0,z["lesson_no"]-3)*d*0.16
+                                    if seen[z["subject"]]>1:total+=2.5
+                                    if pos and d>=4 and difficulty(arr[pos-1]["subject"])>=4:total+=2.2
+                            if min(daycounts[2],daycounts[3])>min(daycounts):total+=(min(daycounts[2],daycounts[3])-min(daycounts))*2
+                        for tid,items in tch.items():
+                            days=defaultdict(list)
+                            for z in items:days[z["weekday"]].append(z["lesson_no"])
+                            for vals in days.values():
+                                if vals:total+=max(0,max(vals)-min(vals)+1-len(set(vals)))*0.22
+                        return total
+                    rng=random.Random(42);best=score(rows);accepted=0;groups=list(by_class.values())
+                    for _ in range(min(3500,max(500,len(rows)*18))):
+                        group=groups[rng.randrange(len(groups))]
+                        if len(group)<2:continue
+                        a,b=rng.sample(group,2)
+                        if (a["weekday"],a["lesson_no"])==(b["weekday"],b["lesson_no"]):continue
+                        old=(a["weekday"],a["lesson_no"],b["weekday"],b["lesson_no"])
+                        a["weekday"],a["lesson_no"],b["weekday"],b["lesson_no"]=b["weekday"],b["lesson_no"],a["weekday"],a["lesson_no"]
+                        if free_slots(rows):
+                            new=score(rows)
+                            if new<best-0.001:best=new;accepted+=1;continue
+                        a["weekday"],a["lesson_no"],b["weekday"],b["lesson_no"]=old
+                    if accepted:
+                        c.executemany("UPDATE lessons SET weekday=?,lesson_no=? WHERE id=?",[(z["weekday"],z["lesson_no"],z["id"]) for z in rows])
+                    audit(c,u["id"],"timetable_auto_arranged",f"lessons={len(rows)}; swaps={accepted}")
+                    c.commit();self.sendj(200,{"ok":True,"lessons":len(rows),"improvements":accepted,"message":"Расписание оптимизировано: предметы, учителя и недельное количество уроков сохранены."});return
                 if path=="/api/admin/lessons":
                     if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return
                     action=str(data.get("action","create"))
