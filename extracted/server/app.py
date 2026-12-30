@@ -1285,8 +1285,9 @@ class Handler(BaseHTTPRequestHandler):
                 if u["role"]=="teacher":
                     owned=c.execute("SELECT DISTINCT class_id FROM lessons WHERE teacher_id=?",(u["id"],)).fetchall()
                     allowed=[x[0] for x in owned]
+                    if not allowed:self.sendj(403,{"error":"У вас пока нет назначенных классов для аналитики"});return
                     if class_id and class_id not in allowed:self.sendj(403,{"error":"Нет доступа к этому классу"});return
-                    if not class_id and allowed:class_id=allowed[0]
+                    if not class_id:class_id=allowed[0]
                 params=[];where=""
                 if class_id:where=" WHERE u.class_id=?";params=[class_id]
                 totals=c.execute("SELECT COUNT(*) students FROM users u WHERE u.role='student' AND u.active=1"+(" AND u.class_id=?" if class_id else ""),params).fetchone()[0]
