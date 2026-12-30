@@ -1378,6 +1378,13 @@ class Handler(BaseHTTPRequestHandler):
                         grade=class_grade(items[0]["class_name"])
                         if len(items)>weekly.get(grade,34):
                             self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: {len(items)} уроков превышают недельный максимум для пятидневки ({weekly.get(grade,34)}).'});return
+                        if grade==1:
+                            daily_min,daily_max=(3,3) if date.today().month in (9,10) else (4,4)
+                        elif grade<=4: daily_min,daily_max=4,5
+                        elif grade<=8: daily_min,daily_max=5,7
+                        else: daily_min,daily_max=6,7
+                        if len(items)<daily_min*5:
+                            self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: для равномерного распределения нужно не менее {daily_min*5} уроков в неделю (сейчас {len(items)}). Добавьте недостающие уроки.'});return
                         daily=defaultdict(list)
                         for x in items:daily[x["weekday"]].append(x)
                         base=3 if grade==1 and date.today().month in (9,10) else (4 if grade==1 else (5 if grade<=4 else (6 if grade<=6 else 7)))
@@ -1413,9 +1420,17 @@ class Handler(BaseHTTPRequestHandler):
                         for cid,items in cls.items():
                             days=defaultdict(list)
                             for z in items:days[z["weekday"]].append(z)
+                            grade=class_grade(items[0]["class_name"])
+                            if grade==1:
+                                daily_min,daily_max=(3,3) if date.today().month in (9,10) else (4,4)
+                            elif grade<=4: daily_min,daily_max=4,5
+                            elif grade<=8: daily_min,daily_max=5,7
+                            else: daily_min,daily_max=6,7
                             daycounts=[]
                             for day in range(5):
                                 arr=sorted(days[day],key=lambda q:q["lesson_no"]);daycounts.append(len(arr))
+                                if len(arr)<daily_min: total+=(daily_min-len(arr))**2*140
+                                if len(arr)>daily_max: total+=(len(arr)-daily_max)**2*140
                                 load=sum(difficulty(q["subject"]) for q in arr)
                                 total+=len(arr)*len(arr)*1.6+load*load*0.035
                                 seen=defaultdict(int)
