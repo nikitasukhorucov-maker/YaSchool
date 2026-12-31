@@ -26,6 +26,13 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn('class_ids=sorted({int(z["class_id"]) for z in changed_rows})', self.source)
         self.assertIn('teacher_ids=sorted({int(z["teacher_id"]) for z in changed_rows})', self.source)
 
+    def test_manual_schedule_edits_notify_affected_users(self):
+        self.assertIn("def notify_timetable_change(c, class_ids, teacher_ids, body):", self.source)
+        self.assertIn('notify_timetable_change(c,[affected["class_id"]],[affected["teacher_id"]]', self.source)
+        self.assertIn("affected_classes=[class_id]+([old_affected[\"class_id\"]] if old_affected else [])", self.source)
+        self.assertIn("affected_teachers=[teacher_id]+([old_affected[\"teacher_id\"]] if old_affected else [])", self.source)
+        self.assertIn('"notified":notified', self.source)
+
     def test_successful_redistribution_notifies_school_users(self):
         self.assertIn('recipient_ids=set()', self.source)
         self.assertIn('JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1', self.source)
