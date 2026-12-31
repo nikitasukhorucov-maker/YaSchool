@@ -1496,6 +1496,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(failures)>=LOGIN_LIMIT:
                 self.sendj(429,{"error":"Слишком много неудачных попыток. Повторите позже."});return
             with conn() as c:
+                # Remove expired rows opportunistically so the session table stays bounded.
+                c.execute("DELETE FROM auth_sessions WHERE expires_at<=?", (time.time(),))
                 r=c.execute("""SELECT u.*,cl.name class_name FROM users u
                                LEFT JOIN classes cl ON cl.id=u.class_id
                                WHERE u.username=? AND u.active=1""",(str(data.get("username",""))[:100],)).fetchone()
@@ -1544,7 +1546,10 @@ class Handler(BaseHTTPRequestHandler):
                     if len(new)<10 or len(new)>128 or new==current:
                         self.sendj(400,{"error":"Новый пароль должен содержать 10–128 символов и отличаться от текущего"});return
                     c.execute("UPDATE users SET password_hash=? WHERE id=?",(hash_pw(new),u["id"]))
-                    audit(c,u["id"],"password_changed","Пользователь изменил собственный пароль")
+                    current_token=self.headers.get("Authorization","").removeprefix("Bearer ").strip()
+                    current_hash=hashlib.sha256(current_token.encode()).hexdigest() if current_token else ""
+                    c.execute("DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?",(u["id"],current_hash))
+                    audit(c,u["id"],"password_changed","Пользователь изменил собственный пароль; остальные сеансы завершены")
                     c.commit();self.sendj(200,{"ok":True});return
                 elif path=="/api/notifications/read":
                     if data.get("notification_id") is not None:
