@@ -1952,7 +1952,7 @@ class Handler(BaseHTTPRequestHandler):
                         body=f"По предмету «{subject['name']}» выставлена оценка: {grade}."
                         status=201
                     recipients={sid}
-                    recipients.update(x["parent_id"] for x in c.execute("SELECT parent_id FROM parent_links WHERE student_id=?",(sid,)).fetchall())
+                    recipients.update(x["parent_id"] for x in c.execute("SELECT pl.parent_id FROM parent_links pl JOIN users pa ON pa.id=pl.parent_id WHERE pl.student_id=? AND pa.active=1 AND pa.role='parent'",(sid,)).fetchall())
                     c.executemany("INSERT INTO notifications(user_id,title,body,created_at,is_read) VALUES(?,?,?,?,0)",[(rid,title,body,now) for rid in recipients if rid!=u["id"]])
                     c.commit();self.sendj(status,{"ok":True,"grade_id":grade_id,"changed":bool(data.get("grade_id"))})
                 elif path=="/api/homework":
@@ -1972,7 +1972,7 @@ class Handler(BaseHTTPRequestHandler):
                     now=datetime.now().isoformat(timespec="seconds")
                     cur=c.execute("INSERT INTO homework(teacher_id,class_id,subject_id,title,description,due_date,created_at) VALUES(?,?,?,?,?,?,?)",
                               (u["id"],class_id,subid,title,desc,due,now))
-                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND ((role='student' AND class_id=?) OR (role='parent' AND id IN (SELECT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id=?)))",(class_id,class_id)).fetchall()
+                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND ((role='student' AND class_id=?) OR (role='parent' AND id IN (SELECT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.active=1 AND st.role='student' AND st.class_id=?)))",(class_id,class_id)).fetchall()
                     body=f'Новое домашнее задание по предмету «{sub["name"]}»: {title}. Срок сдачи: {due}.'
                     c.executemany("INSERT INTO notifications(user_id,title,body,created_at,is_read) VALUES(?,?,?,?,0)",[(x["id"],"Новое домашнее задание",body,now) for x in recipients])
                     audit(c,u["id"],"homework_published",f"homework={cur.lastrowid}; class={class_id}; subject={subid}")
