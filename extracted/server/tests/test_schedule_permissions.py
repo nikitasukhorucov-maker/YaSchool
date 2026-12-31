@@ -16,7 +16,7 @@ class SchedulePermissionTests(unittest.TestCase):
     def test_auto_arrange_scoring_prefers_compact_days_and_spread_subjects(self):
         self.assertIn('Prefer compact school days without gaps between lessons.', self.source)
         self.assertIn('total+=max(0,max(occupied_numbers)-min(occupied_numbers)+1-len(occupied_numbers))*14', self.source)
-        self.assertIn('Repetitive lessons of the same subject should be spread out.', self.source)
+        self.assertIn('Repeated lessons of the same subject should be spread out.', self.source)
         self.assertIn('if seen[z["subject"]]>1:total+=9.0', self.source)
 
     def test_auto_distribution_validates_active_teachers_and_subject_qualifications(self):
