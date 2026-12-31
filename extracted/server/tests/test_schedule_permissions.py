@@ -33,6 +33,10 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn("affected_teachers=[teacher_id]+([old_affected[\"teacher_id\"]] if old_affected else [])", self.source)
         self.assertIn('"notified":notified', self.source)
 
+    def test_grade_and_homework_notifications_exclude_inactive_parent_accounts(self):
+        self.assertIn("WHERE pl.student_id=? AND pa.active=1 AND pa.role='parent'", self.source)
+        self.assertIn("WHERE st.active=1 AND st.role='student' AND st.class_id=?", self.source)
+
     def test_successful_redistribution_notifies_school_users(self):
         self.assertIn('recipient_ids=set()', self.source)
         self.assertIn('JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1', self.source)
