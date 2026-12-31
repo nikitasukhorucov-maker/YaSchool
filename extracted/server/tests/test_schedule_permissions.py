@@ -24,6 +24,11 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn('if path=="/api/admin/timetable-settings":', self.source)
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Настройки звонков доступны только администрации"});return', self.source)
 
+    def test_auto_arrange_uses_free_slots_to_avoid_sqlite_unique_swap_failures(self):
+        self.assertIn('Apply each permutation through an unused slot', self.source)
+        self.assertIn('spare=next(((day,no) for day in range(5) for no in range(1,11) if (day,no) not in occupied),None)', self.source)
+        self.assertIn('c.execute("UPDATE lessons SET weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?"', self.source)
+
     def test_manual_schedule_edits_reject_class_teacher_and_room_collisions(self):
         self.assertIn('("class_id",class_id,"У класса уже есть урок в этом слоте")', self.source)
         self.assertIn('("teacher_id",teacher_id,"У учителя уже есть урок в этом слоте")', self.source)
