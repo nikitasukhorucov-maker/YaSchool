@@ -37,6 +37,13 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn("WHERE pl.student_id=? AND pa.active=1 AND pa.role='parent'", self.source)
         self.assertIn("WHERE st.active=1 AND st.role='student' AND st.class_id=?", self.source)
 
+    def test_lesson_changes_and_learning_materials_skip_inactive_parent_accounts(self):
+        self.assertIn("st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent'", self.source)
+        self.assertIn("st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent' AND st.class_id=?", self.source)
+
+    def test_approved_lesson_swaps_skip_inactive_parent_accounts(self):
+        self.assertIn("JOIN users pa ON pa.id=p.parent_id WHERE st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent' AND st.class_id=?", self.source)
+
     def test_successful_redistribution_notifies_school_users(self):
         self.assertIn('recipient_ids=set()', self.source)
         self.assertIn('JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1', self.source)
