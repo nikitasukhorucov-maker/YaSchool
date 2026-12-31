@@ -1697,18 +1697,39 @@ class Handler(BaseHTTPRequestHandler):
                             self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: не удалось распределить нагрузку в пределах {daily_min}–{daily_max} уроков на каждый день. Проверьте назначение учителей и недельную нагрузку.'});return
                     changed_rows=[z for z in rows if original_slots[z["id"]]!=(z["weekday"],z["lesson_no"])]
                     if changed_rows:
-                        updates=[]
-                        for z in changed_rows:
-                            grade=class_grade(z["class_name"]);mins=cfg["lesson_minutes"]
-                            if grade==1:mins=35 if date.today().month in (9,10,11,12) else 40
-                            start_min=int(cfg["start_time"][:2])*60+int(cfg["start_time"][3:])
-                            for no in range(1,z["lesson_no"]):
-                                start_min+=mins+(40 if grade==1 and no==2 else (cfg["long_break_minutes"] if no==cfg["long_break_after"] else cfg["short_break_minutes"]))
-                            end_min=start_min+mins
-                            if end_min>19*60:
-                                self.sendj(400,{"error":"После перестановки уроки выйдут за пределы 19:00. Измените звонки."});return
-                            updates.append((z["weekday"],z["lesson_no"],f"{start_min//60:02d}:{start_min%60:02d}",f"{end_min//60:02d}:{end_min%60:02d}",z["id"]))
-                        c.executemany("UPDATE lessons SET weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?",updates)
+                        # SQLite enforces UNIQUE(class_id, weekday, lesson_no) immediately.
+                        # Apply each permutation through an unused slot so swaps cannot
+                        # fail merely because one destination is still occupied.
+                        targets={z["id"]:(z["weekday"],z["lesson_no"]) for z in changed_rows}
+                        by_id={z["id"]:z for z in rows}
+                        for cid,items in by_class.items():
+                            pending={z["id"]:targets[z["id"]] for z in items if z["id"] in targets}
+                            if not pending:continue
+                            occupied={(z["weekday"],z["lesson_no"]):z["id"] for z in items}
+                            while pending:
+                                movable=next((lid for lid,(day,no) in pending.items() if (day,no) not in occupied),None)
+                                if movable is None:
+                                    # Break a cycle by parking one lesson in a genuinely free slot.
+                                    movable=next(iter(pending))
+                                    spare=next(((day,no) for day in range(5) for no in range(1,11) if (day,no) not in occupied),None)
+                                    if spare is None:
+                                        self.sendj(400,{"error":f'Для класса {items[0]["class_name"]} не найдено свободное техническое место для перестановки.'});return
+                                    old_slot=next(slot for slot,lid in occupied.items() if lid==movable)
+                                    c.execute("UPDATE lessons SET weekday=?,lesson_no=? WHERE id=?",(spare[0],spare[1],movable))
+                                    del occupied[old_slot];occupied[spare]=movable
+                                    continue
+                                day,no=pending.pop(movable)
+                                old_slot=next(slot for slot,lid in occupied.items() if lid==movable)
+                                z=by_id[movable];grade=class_grade(z["class_name"]);mins=cfg["lesson_minutes"]
+                                if grade==1:mins=35 if date.today().month in (9,10,11,12) else 40
+                                start_min=int(cfg["start_time"][:2])*60+int(cfg["start_time"][3:])
+                                for number in range(1,no):
+                                    start_min+=mins+(40 if grade==1 and number==2 else (cfg["long_break_minutes"] if number==cfg["long_break_after"] else cfg["short_break_minutes"]))
+                                end_min=start_min+mins
+                                if end_min>19*60:
+                                    self.sendj(400,{"error":"После перестановки уроки выйдут за пределы 19:00. Измените звонки."});return
+                                c.execute("UPDATE lessons SET weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?",(day,no,f"{start_min//60:02d}:{start_min%60:02d}",f"{end_min//60:02d}:{end_min%60:02d}",movable))
+                                del occupied[old_slot];occupied[(day,no)]=movable
                     notified=0
                     if changed_rows:
                         now=datetime.now().isoformat(timespec="seconds")
