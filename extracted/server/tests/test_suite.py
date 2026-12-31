@@ -102,9 +102,13 @@ class AccountSettingsTests(unittest.TestCase):
         d=self.call('GET','/api/profile',token=self.token)
         self.assertEqual(d['username'],'student1'); self.assertEqual(d['role'],'student')
         self.assertNotIn('password_hash',d)
-    def test_password_change_requires_current_password(self):
+    def test_password_change_requires_current_password_and_revokes_other_sessions(self):
+        second=self.call('POST','/api/login',{'username':'student1','password':'school123'})['token']
         with self.assertRaises(Exception): self.call('POST','/api/profile/password',{'current_password':'wrongpass','new_password':'newpassword123'},self.token)
         self.call('POST','/api/profile/password',{'current_password':'school123','new_password':'newpassword123'},self.token)
+        # The session used to change the password remains valid; all other sessions are revoked.
+        self.assertEqual(self.call('GET','/api/me',token=self.token)['user']['username'],'student1')
+        with self.assertRaises(Exception): self.call('GET','/api/me',token=second)
         new=self.call('POST','/api/login',{'username':'student1','password':'newpassword123'})
         self.assertTrue(new['token'])
     def test_notification_read_is_scoped_to_current_user(self):
