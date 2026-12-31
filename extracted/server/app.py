@@ -1987,7 +1987,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not row:self.sendj(404,{"error":"Перенос не найден"});return
                         c.execute("DELETE FROM lesson_date_changes WHERE id=?",(change_id,))
                         now=datetime.now().isoformat(timespec="seconds");body=f"Перенос урока {row['subject']} ({row['class_name']}, {row['lesson_no']}-й урок) на {row['new_date']} отменён."
-                        recipients=c.execute("SELECT id FROM users WHERE active=1 AND (id=? OR (role='student' AND class_id=?) OR id IN (SELECT parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id=?))",(row['teacher_id'],row['class_id'],row['class_id'])).fetchall()
+                        recipients=c.execute("SELECT id FROM users WHERE active=1 AND (id=? OR (role='student' AND class_id=?) OR (role='parent' AND id IN (SELECT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id JOIN users pa ON pa.id=pl.parent_id WHERE st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent' AND st.class_id=?)))",(row['teacher_id'],row['class_id'],row['class_id'])).fetchall()
                         c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(r['id'],"Перенос урока отменён",body,now) for r in recipients if r['id']!=u['id']])
                         audit(c,u['id'],"lesson_change_cancelled",f"change_id={change_id}");c.commit();self.sendj(200,{"ok":True});return
                     if action!="create":self.sendj(400,{"error":"Неизвестное действие"});return
@@ -2000,7 +2000,7 @@ class Handler(BaseHTTPRequestHandler):
                     note=str(data.get("note","" )).strip()[:250];now=datetime.now().isoformat(timespec="seconds")
                     c.execute("INSERT INTO lesson_date_changes(lesson_id,original_date,new_date,note,changed_by,created_at) VALUES(?,?,?,?,?,?)",(lesson_id,old,new,note,u['id'],now))
                     body=f"Урок {lesson['subject']} ({lesson['class_name']}, {lesson['lesson_no']}-й урок) перенесён с {old} на {new}."+(" Причина: "+note if note else "")
-                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND (id=? OR (role='student' AND class_id=?) OR id IN (SELECT parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id=?))",(lesson['teacher_id'],lesson['class_id'],lesson['class_id'])).fetchall()
+                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND (id=? OR (role='student' AND class_id=?) OR (role='parent' AND id IN (SELECT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id JOIN users pa ON pa.id=pl.parent_id WHERE st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent' AND st.class_id=?)))",(lesson['teacher_id'],lesson['class_id'],lesson['class_id'])).fetchall()
                     c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(r['id'],"Изменение расписания",body,now) for r in recipients if r['id']!=u['id']])
                     audit(c,u['id'],"lesson_date_changed",f"lesson_id={lesson_id}; old={old}; new={new}");c.commit();self.sendj(201,{"ok":True})
                 elif path=="/api/events":
@@ -2044,7 +2044,7 @@ class Handler(BaseHTTPRequestHandler):
                     now=datetime.now().isoformat(timespec="seconds")
                     cur=c.execute("INSERT INTO learning_materials(author_id,class_id,subject_id,title,description,resource_url,created_at) VALUES(?,?,?,?,?,?,?)",
                               (u["id"],class_id,subid,title,desc,url,now))
-                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND ((role='student' AND class_id=?) OR (role='parent' AND id IN (SELECT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id=?)))",(class_id,class_id)).fetchall()
+                    recipients=c.execute("SELECT id FROM users WHERE active=1 AND ((role='student' AND class_id=?) OR (role='parent' AND id IN (SELECT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id JOIN users pa ON pa.id=pl.parent_id WHERE st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent' AND st.class_id=?)))",(class_id,class_id)).fetchall()
                     body=f'Новый учебный материал по предмету «{sub["name"]}»: {title}.'
                     c.executemany("INSERT INTO notifications(user_id,title,body,created_at,is_read) VALUES(?,?,?,?,0)",[(x["id"],"Новый учебный материал",body,now) for x in recipients])
                     audit(c,u["id"],"learning_material_published",f"material={cur.lastrowid}; class={class_id}; subject={subid}")
@@ -2142,7 +2142,7 @@ class Handler(BaseHTTPRequestHandler):
                     if pending_sub+pending_swap==0:c.execute("UPDATE absence_requests SET status='approved',reviewed_by=? WHERE id=?",(u["id"],rid))
                     student_ids=c.execute("SELECT id FROM users WHERE class_id=? AND role='student' AND active=1",(a["class_id"],)).fetchall()
                     recipients={x["id"] for x in student_ids}
-                    for x in c.execute("SELECT p.parent_id FROM parent_links p JOIN users st ON st.id=p.student_id WHERE st.class_id=?",(a["class_id"],)).fetchall():recipients.add(x["parent_id"])
+                    for x in c.execute("SELECT p.parent_id FROM parent_links p JOIN users st ON st.id=p.student_id JOIN users pa ON pa.id=p.parent_id WHERE st.active=1 AND st.role='student' AND pa.active=1 AND pa.role='parent' AND st.class_id=?",(a["class_id"],)).fetchall():recipients.add(x["parent_id"])
                     for uid in recipients:
                         c.execute("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",(uid,"Изменение расписания","Два предмета поменялись местами на указанную дату из-за отсутствия учителя. Проверьте расписание.",datetime.now().isoformat(timespec="seconds")))
                     audit(c,u["id"],"lesson_swap_approved",f"request={rid}; proposal={pid}")
