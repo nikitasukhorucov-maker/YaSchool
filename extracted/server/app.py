@@ -377,6 +377,30 @@ def audit(c, actor, action, details):
     c.execute("INSERT INTO audit_log(actor_id,action,details,created_at) VALUES(?,?,?,?)",
               (actor, action, details, datetime.now().isoformat(timespec="seconds")))
 
+def notify_timetable_change(c, class_ids, teacher_ids, body):
+    """Notify active users connected to affected classes and teachers."""
+    class_ids=sorted({int(value) for value in class_ids if value is not None})
+    teacher_ids=sorted({int(value) for value in teacher_ids if value is not None})
+    recipients=set()
+    if class_ids:
+        marks=",".join("?" for _ in class_ids)
+        recipients.update(row["id"] for row in c.execute(
+            "SELECT id FROM users WHERE active=1 AND role='student' AND class_id IN ("+marks+")",class_ids
+        ).fetchall())
+        recipients.update(row["parent_id"] for row in c.execute(
+            "SELECT DISTINCT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id "
+            "JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1 AND st.class_id IN ("+marks+")",class_ids
+        ).fetchall())
+    if teacher_ids:
+        marks=",".join("?" for _ in teacher_ids)
+        recipients.update(row["id"] for row in c.execute(
+            "SELECT id FROM users WHERE active=1 AND role='teacher' AND id IN ("+marks+")",teacher_ids
+        ).fetchall())
+    now=datetime.now().isoformat(timespec="seconds")
+    c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
+        [(uid,"Расписание обновлено",body,now) for uid in sorted(recipients)])
+    return len(recipients)
+
 CLASS_LETTERS = ("А", "Б", "В", "Г", "Д", "Е", "Ж", "З")
 
 def class_grade(class_name):
@@ -1694,11 +1718,13 @@ class Handler(BaseHTTPRequestHandler):
                     if action=="delete":
                         try:lesson_id=int(data.get("lesson_id",0))
                         except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный ID урока"});return
-                        if not c.execute("SELECT 1 FROM lessons WHERE id=?",(lesson_id,)).fetchone():self.sendj(404,{"error":"Урок не найден"});return
+                        affected=c.execute("SELECT class_id,teacher_id FROM lessons WHERE id=?",(lesson_id,)).fetchone()
+                        if not affected:self.sendj(404,{"error":"Урок не найден"});return
                         c.execute("DELETE FROM lesson_substitutions WHERE lesson_id=?",(lesson_id,))
                         c.execute("DELETE FROM lessons WHERE id=?",(lesson_id,))
-                        audit(c,u["id"],"timetable_lesson_deleted",f"lesson_id={lesson_id}")
-                        c.commit();self.sendj(200,{"ok":True});return
+                        notified=notify_timetable_change(c,[affected["class_id"]],[affected["teacher_id"]],"Урок удалён из расписания. Откройте раздел «Расписание», чтобы увидеть актуальную версию.")
+                        audit(c,u["id"],"timetable_lesson_deleted",f"lesson_id={lesson_id}; notified={notified}")
+                        c.commit();self.sendj(200,{"ok":True,"notified":notified});return
                     if action not in ("create","update"):self.sendj(400,{"error":"Неизвестное действие"});return
                     try:
                         class_id=int(data.get("class_id"));subject_id=int(data.get("subject_id"));teacher_id=int(data.get("teacher_id"))
@@ -1717,10 +1743,12 @@ class Handler(BaseHTTPRequestHandler):
                     if room_id is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(room_id,)).fetchone():
                         self.sendj(400,{"error":"Кабинет не найден"});return
                     lesson_id=None
+                    old_affected=None
                     if action=="update":
                         try:lesson_id=int(data.get("lesson_id",0))
                         except (TypeError,ValueError):self.sendj(400,{"error":"Некорректный ID урока"});return
-                        if not c.execute("SELECT 1 FROM lessons WHERE id=?",(lesson_id,)).fetchone():self.sendj(404,{"error":"Урок не найден"});return
+                        old_affected=c.execute("SELECT class_id,teacher_id FROM lessons WHERE id=?",(lesson_id,)).fetchone()
+                        if not old_affected:self.sendj(404,{"error":"Урок не найден"});return
                     conflicts=[]
                     for field,value,label in (("class_id",class_id,"У класса уже есть урок в этом слоте"),("teacher_id",teacher_id,"У учителя уже есть урок в этом слоте")):
                         q=f"SELECT 1 FROM lessons WHERE {field}=? AND weekday=? AND lesson_no=?";args=[value,weekday,lesson_no]
@@ -1737,8 +1765,11 @@ class Handler(BaseHTTPRequestHandler):
                         else:c.execute("UPDATE lessons SET class_id=?,subject_id=?,teacher_id=?,room_id=?,weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?",(class_id,subject_id,teacher_id,room_id,weekday,lesson_no,start,end,lesson_id))
                     except sqlite3.IntegrityError:
                         self.sendj(409,{"error":"Такой урок уже существует или нарушены ограничения расписания"});return
-                    audit(c,u["id"],"timetable_lesson_"+action,f"lesson_id={lesson_id}; class_id={class_id}; weekday={weekday}; lesson_no={lesson_no}")
-                    c.commit();self.sendj(201 if action=="create" else 200,{"ok":True,"lesson_id":lesson_id});return
+                    affected_classes=[class_id]+([old_affected["class_id"]] if old_affected else [])
+                    affected_teachers=[teacher_id]+([old_affected["teacher_id"]] if old_affected else [])
+                    notified=notify_timetable_change(c,affected_classes,affected_teachers,"Урок добавлен или изменён в расписании. Откройте раздел «Расписание», чтобы увидеть актуальную версию.")
+                    audit(c,u["id"],"timetable_lesson_"+action,f"lesson_id={lesson_id}; class_id={class_id}; weekday={weekday}; lesson_no={lesson_no}; notified={notified}")
+                    c.commit();self.sendj(201 if action=="create" else 200,{"ok":True,"lesson_id":lesson_id,"notified":notified});return
                 if path=="/api/admin/classes":
                     if u["role"]!="admin":self.sendj(403,{"error":"Только администрация может создавать классы"});return
                     name=str(data.get("name","")).strip()
