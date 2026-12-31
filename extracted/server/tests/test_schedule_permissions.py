@@ -21,7 +21,9 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return', self.source)
 
     def test_successful_redistribution_notifies_school_users(self):
-        self.assertIn('recipients=c.execute("SELECT id FROM users WHERE active=1 AND role IN (\'student\',\'teacher\',\'parent\')").fetchall()', self.source)
+        self.assertIn('recipient_ids=set()', self.source)
+        self.assertIn('JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1', self.source)
+        self.assertIn('role=\'teacher\' AND id IN (', self.source)
         self.assertIn('"Расписание обновлено"', self.source)
         self.assertIn('"notified":notified', self.source)
 
