@@ -636,6 +636,18 @@ def init_db():
             else:
                 c.execute("INSERT INTO users(username,full_name,role,password_hash,active) VALUES(?,?, 'admin', ?, 1)",
                           (admin_username, admin_name, hash_pw(admin_password)))
+        teacher_username = os.environ.get("YASCHOOL_TEACHER_USERNAME", "").strip()
+        teacher_password = os.environ.get("YASCHOOL_TEACHER_PASSWORD", "")
+        teacher_name = os.environ.get("YASCHOOL_TEACHER_FULL_NAME", "").strip()
+        if teacher_username and teacher_password and teacher_name:
+            existing = c.execute("SELECT id FROM users WHERE username=?", (teacher_username,)).fetchone()
+            if existing:
+                c.execute("UPDATE users SET full_name=?, role='teacher', class_id=NULL, password_hash=?, active=1 WHERE username=?",
+                          (teacher_name, hash_pw(teacher_password), teacher_username))
+                c.execute("DELETE FROM auth_sessions WHERE user_id=?", (existing["id"],))
+            else:
+                c.execute("INSERT INTO users(username,full_name,role,password_hash,active) VALUES(?,?, 'teacher', ?, 1)",
+                          (teacher_username, teacher_name, hash_pw(teacher_password)))
         c.commit()
 
 def user_from_token(handler):
