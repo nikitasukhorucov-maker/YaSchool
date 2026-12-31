@@ -24,6 +24,12 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn('if path=="/api/admin/timetable-settings":', self.source)
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Настройки звонков доступны только администрации"});return', self.source)
 
+    def test_manual_schedule_edits_reject_class_teacher_and_room_collisions(self):
+        self.assertIn('("class_id",class_id,"У класса уже есть урок в этом слоте")', self.source)
+        self.assertIn('("teacher_id",teacher_id,"У учителя уже есть урок в этом слоте")', self.source)
+        self.assertIn('q="SELECT 1 FROM lessons WHERE room_id=? AND weekday=? AND lesson_no=?"', self.source)
+        self.assertIn('if conflicts:self.sendj(409,{"error":"; ".join(conflicts)});return', self.source)
+
     def test_manual_schedule_changes_are_admin_only(self):
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return', self.source)
 
