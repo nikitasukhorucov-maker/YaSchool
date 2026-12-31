@@ -219,6 +219,13 @@ public class MainActivity extends Activity {
     }
 
     private final class GradeNotificationBridge {
+        @JavascriptInterface public void saveOfflineCopy() {
+            runOnUiThread(() -> {
+                if (webView != null && !loadingOfflineArchive) {
+                    webView.saveWebArchive(new java.io.File(getFilesDir(), OFFLINE_ARCHIVE).getAbsolutePath(), false, path -> {});
+                }
+            });
+        }
         @JavascriptInterface public void notifyGrade(String title, String body) {
             runOnUiThread(() -> showGradeNotification(
                 title == null ? "Новое уведомление YaSchool" : title.substring(0, Math.min(100, title.length())),
@@ -229,6 +236,7 @@ public class MainActivity extends Activity {
     private void installGradeNotificationPolling(WebView view) {
         String script = "(function(){if(window.__yaGradePoll)return;window.__yaGradePoll=true;var run=async function(){try{var token=localStorage.getItem('yaschool-auth-token');if(!token)return;var r=await fetch('/api/notifications',{headers:{'Authorization':'Bearer '+token}});if(!r.ok)return;var d=await r.json();var rows=d.rows||[];var key='yaschool-native-notice';var last=Number(localStorage.getItem(key)||0);var fresh=rows.filter(function(n){return Number(n.id)>last&&/оценк/i.test(n.title||'')}).sort(function(a,b){return Number(a.id)-Number(b.id)});fresh.forEach(function(n){if(window.YaSchoolNative)YaSchoolNative.notifyGrade(n.title,n.body)});if(rows.length){var max=Math.max.apply(null,rows.map(function(n){return Number(n.id)||0}));if(max>last)localStorage.setItem(key,String(max));}}catch(e){}};run();setInterval(run,45000);})();";
         view.evaluateJavascript(script, null);
+        view.evaluateJavascript("if(!window.__yaOfflineSave){window.__yaOfflineSave=true;setInterval(function(){try{if(window.YaSchoolNative)YaSchoolNative.saveOfflineCopy()}catch(e){}},60000)}", null);
     }
 
     private void openSchool(String url) {
@@ -386,7 +394,12 @@ public class MainActivity extends Activity {
                 connectionStatus.setText("Повторная попытка подключения…");
                 connectionStatus.setVisibility(android.view.View.VISIBLE);
             }
-            webView.reload();
+            if (loadingOfflineArchive) {
+                loadingOfflineArchive = false;
+                webView.loadUrl(getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URL, DEFAULT_SERVER_URL));
+            } else {
+                webView.reload();
+            }
         });
         change.setOnClickListener(v -> {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_URL).apply();
