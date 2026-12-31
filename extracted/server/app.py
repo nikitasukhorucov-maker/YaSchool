@@ -1678,7 +1678,7 @@ class Handler(BaseHTTPRequestHandler):
                         if class_ids:
                             marks=",".join("?" for _ in class_ids)
                             recipient_ids.update(x["id"] for x in c.execute("SELECT id FROM users WHERE active=1 AND role='student' AND class_id IN ("+marks+")",class_ids).fetchall())
-                            recipient_ids.update(x["parent_id"] for x in c.execute("SELECT DISTINCT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id IN ("+marks+")",class_ids).fetchall())
+                            recipient_ids.update(x["parent_id"] for x in c.execute("SELECT DISTINCT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1 AND st.class_id IN ("+marks+")",class_ids).fetchall())
                         if teacher_ids:
                             marks=",".join("?" for _ in teacher_ids)
                             recipient_ids.update(x["id"] for x in c.execute("SELECT id FROM users WHERE active=1 AND role='teacher' AND id IN ("+marks+")",teacher_ids).fetchall())
