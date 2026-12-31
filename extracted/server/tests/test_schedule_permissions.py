@@ -13,6 +13,12 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn('if path=="/api/admin/timetable/auto-arrange":', self.source)
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Автораспределение доступно только администрации"});return', self.source)
 
+    def test_auto_distribution_validates_active_teachers_and_subject_qualifications(self):
+        self.assertIn('SELECT 1 FROM users WHERE id=? AND role=\'teacher\' AND active=1', self.source)
+        self.assertIn('SELECT 1 FROM teacher_subjects WHERE teacher_id=? AND subject_id=?', self.source)
+        self.assertIn('назначенный учитель неактивен или не найден', self.source)
+        self.assertIn('нет квалификации по предмету', self.source)
+
     def test_auto_distribution_rejects_existing_teacher_and_room_collisions(self):
         self.assertIn("teacher_slots={}", self.source)
         self.assertIn("teacher_key=(lesson[\"teacher_id\"],)+slot", self.source)
