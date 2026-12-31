@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
         "Республика Адыгея","Республика Алтай","Республика Башкортостан","Республика Бурятия","Республика Дагестан","Республика Ингушетия","Кабардино-Балкарская Республика","Республика Калмыкия","Карачаево-Черкесская Республика","Республика Карелия","Республика Коми","Республика Крым","Республика Марий Эл","Республика Мордовия","Республика Саха (Якутия)","Республика Северная Осетия — Алания","Республика Татарстан","Республика Тыва","Удмуртская Республика","Республика Хакасия","Чеченская Республика","Чувашская Республика","Алтайский край","Краснодарский край","Красноярский край","Приморский край","Ставропольский край","Хабаровский край","Амурская область","Архангельская область","Астраханская область","Белгородская область","Брянская область","Владимирская область","Волгоградская область","Вологодская область","Воронежская область","Запорожская область","Ивановская область","Иркутская область","Калининградская область","Калужская область","Камчатский край","Кемеровская область — Кузбасс","Кировская область","Костромская область","Курганская область","Курская область","Ленинградская область","Липецкая область","Магаданская область","Московская область","Мурманская область","Нижегородская область","Новгородская область","Новосибирская область","Омская область","Оренбургская область","Орловская область","Пензенская область","Пермский край","Псковская область","Ростовская область","Рязанская область","Самарская область","Саратовская область","Сахалинская область","Свердловская область","Смоленская область","Тамбовская область","Тверская область","Томская область","Тульская область","Тюменская область","Ульяновская область","Херсонская область","Челябинская область","Ярославская область","Москва","Санкт-Петербург","Севастополь","Еврейская автономная область","Ненецкий автономный округ","Ханты-Мансийский автономный округ — Югра","Чукотский автономный округ","Ямало-Ненецкий автономный округ"
     };
     private WebView webView;
+    private TextView connectionStatus;
     private LinearLayout root;
     private String serverHost;
     private int serverPort = -1;
@@ -217,6 +218,15 @@ public class MainActivity extends Activity {
         toolbar.addView(change);
 
         shell.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
+
+        connectionStatus = new TextView(this);
+        connectionStatus.setTextColor(Color.WHITE);
+        connectionStatus.setTextSize(13);
+        connectionStatus.setPadding(dp(14), dp(8), dp(14), dp(8));
+        connectionStatus.setBackgroundColor(Color.rgb(45, 55, 75));
+        connectionStatus.setVisibility(android.view.View.GONE);
+        shell.addView(connectionStatus, new LinearLayout.LayoutParams(-1, -2));
+
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true); // YaSchool's current UI requires JavaScript.
@@ -270,6 +280,31 @@ public class MainActivity extends Activity {
                 return routeUrl(Uri.parse(url));
             }
 
+            @Override public void onPageStarted(WebView view, String pageUrl, android.graphics.Bitmap favicon) {
+                if (connectionStatus != null) {
+                    connectionStatus.setText("Подключаемся к школьному серверу…");
+                    connectionStatus.setVisibility(android.view.View.VISIBLE);
+                }
+            }
+
+            @Override public void onPageFinished(WebView view, String pageUrl) {
+                if (connectionStatus != null) connectionStatus.setVisibility(android.view.View.GONE);
+            }
+
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request.isForMainFrame() && connectionStatus != null) {
+                    connectionStatus.setText("Не удалось загрузить YaSchool. Проверь интернет или сервер и нажми «Обновить».");
+                    connectionStatus.setVisibility(android.view.View.VISIBLE);
+                }
+            }
+
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
+                if (request.isForMainFrame() && response.getStatusCode() >= 500 && connectionStatus != null) {
+                    connectionStatus.setText("Сервер временно не отвечает (" + response.getStatusCode() + "). Попробуй обновить страницу позже.");
+                    connectionStatus.setVisibility(android.view.View.VISIBLE);
+                }
+            }
+
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 // Never let users bypass certificate validation.
                 handler.cancel();
@@ -279,11 +314,18 @@ public class MainActivity extends Activity {
         shell.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(shell);
 
-        reload.setOnClickListener(v -> webView.reload());
+        reload.setOnClickListener(v -> {
+            if (connectionStatus != null) {
+                connectionStatus.setText("Повторная попытка подключения…");
+                connectionStatus.setVisibility(android.view.View.VISIBLE);
+            }
+            webView.reload();
+        });
         change.setOnClickListener(v -> {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_URL).apply();
             if (webView != null) webView.destroy();
             webView = null;
+            connectionStatus = null;
             showSetup(url);
         });
         webView.loadUrl(url);
@@ -299,6 +341,7 @@ public class MainActivity extends Activity {
             webView.stopLoading();
             webView.destroy();
             webView = null;
+            connectionStatus = null;
         }
         super.onDestroy();
     }
