@@ -1590,6 +1590,14 @@ class Handler(BaseHTTPRequestHandler):
                     rows=[dict(x) for x in c.execute("""SELECT l.id,l.class_id,l.subject_id,l.teacher_id,l.room_id,l.weekday,l.lesson_no,l.start_time,l.end_time,
                         cl.name class_name,s.name subject FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id""").fetchall()]
                     if not rows:self.sendj(400,{"error":"Сначала внесите недельную нагрузку классов и назначьте квалификацию учителям."});return
+                    # Validate every assigned teacher and subject before optimization.
+                    for lesson in rows:
+                        valid_teacher=c.execute("SELECT 1 FROM users WHERE id=? AND role='teacher' AND active=1",(lesson["teacher_id"],)).fetchone()
+                        qualified=c.execute("SELECT 1 FROM teacher_subjects WHERE teacher_id=? AND subject_id=?",(lesson["teacher_id"],lesson["subject_id"])).fetchone()
+                        if not valid_teacher:
+                            self.sendj(400,{"error":f'Класс {lesson["class_name"]}: назначенный учитель неактивен или не найден. Исправьте назначение перед распределением.'});return
+                        if not qualified:
+                            self.sendj(400,{"error":f'Класс {lesson["class_name"]}: у назначенного учителя нет квалификации по предмету «{lesson["subject"]}». Исправьте назначение перед распределением.'});return
                     # Refuse to optimize a timetable that already contains teacher or room collisions.
                     teacher_slots={}
                     room_slots={}
