@@ -66,31 +66,49 @@ public class MainActivity extends Activity {
             (uri.getPort() == -1 || uri.getPort() == 443 ? "" : ":" + uri.getPort());
     }
 
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     private void showSetup(String current) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(Color.rgb(15, 23, 42));
+
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(40, 56, 40, 36);
-        root.setBackgroundColor(Color.rgb(247, 248, 252));
+        root.setPadding(dp(24), dp(28), dp(24), dp(24));
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        scroll.addView(root, new android.widget.ScrollView.LayoutParams(-1, -2));
 
         TextView title = new TextView(this);
         title.setText("YaSchool");
         title.setTextSize(30);
-        title.setTextColor(Color.rgb(30, 45, 80));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setTextColor(Color.rgb(241, 245, 249));
         title.setGravity(Gravity.CENTER);
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Электронная школа");
+        subtitle.setTextSize(14);
+        subtitle.setTextColor(Color.rgb(148, 163, 184));
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(0, dp(4), 0, dp(20));
+        root.addView(subtitle);
+
         TextView info = new TextView(this);
-        info.setText("Подключение к школьному серверу\n\nВведите HTTPS-адрес YaSchool. Адрес должен выдать администратор школы.");
+        info.setText("Подключение к школьному серверу\\nВведите HTTPS-адрес, который предоставила администрация школы.");
         info.setTextSize(16);
-        info.setTextColor(Color.DKGRAY);
-        info.setPadding(0, 28, 0, 20);
+        info.setTextColor(Color.rgb(203, 213, 225));
+        info.setPadding(0, dp(12), 0, dp(18));
         root.addView(info);
 
         TextView regionLabel = new TextView(this);
         regionLabel.setText("Регион России");
-        regionLabel.setTextSize(15);
-        regionLabel.setTextColor(Color.DKGRAY);
-        regionLabel.setPadding(0, 12, 0, 4);
+        regionLabel.setTextSize(14);
+        regionLabel.setTextColor(Color.rgb(226, 232, 240));
+        regionLabel.setPadding(0, dp(8), 0, dp(6));
         root.addView(regionLabel);
 
         Spinner regionPicker = new Spinner(this);
@@ -102,33 +120,47 @@ public class MainActivity extends Activity {
         for (int i = 0; i < REGIONS.length; i++) {
             if (REGIONS[i].equals(selectedRegion)) { regionPicker.setSelection(i); break; }
         }
-        root.addView(regionPicker, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(regionPicker, new LinearLayout.LayoutParams(-1, dp(52)));
 
         TextView regionNote = new TextView(this);
-        regionNote.setText("Сейчас используется общий сервер YaSchool. Отдельные региональные серверы будут подключаться после их официального развёртывания.");
+        regionNote.setText("Выбор региона сохраняется в настройках. Сейчас используется общий сервер; отдельные региональные серверы подключаются только после их реального развёртывания.");
         regionNote.setTextSize(12);
-        regionNote.setTextColor(Color.GRAY);
-        regionNote.setPadding(0, 4, 0, 12);
+        regionNote.setTextColor(Color.rgb(148, 163, 184));
+        regionNote.setPadding(0, dp(6), 0, dp(16));
         root.addView(regionNote);
+
+        TextView addressLabel = new TextView(this);
+        addressLabel.setText("Адрес школьного сервера");
+        addressLabel.setTextSize(14);
+        addressLabel.setTextColor(Color.rgb(226, 232, 240));
+        addressLabel.setPadding(0, dp(4), 0, dp(6));
+        root.addView(addressLabel);
 
         EditText address = new EditText(this);
         address.setSingleLine(true);
+        address.setTextSize(15);
         address.setHint("https://school.example.org");
-        address.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         address.setText(current);
-        root.addView(address, new LinearLayout.LayoutParams(-1, -2));
+        address.setSelectAllOnFocus(false);
+        root.addView(address, new LinearLayout.LayoutParams(-1, dp(54)));
 
         Button connect = new Button(this);
         connect.setText("Подключиться");
-        root.addView(connect, new LinearLayout.LayoutParams(-1, -2));
+        connect.setAllCaps(false);
+        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(-1, dp(52));
+        buttonParams.topMargin = dp(18);
+        root.addView(connect, buttonParams);
 
         TextView note = new TextView(this);
-        note.setText("Без HTTPS подключение запрещено. Не вводите адрес неизвестного сервера.");
-        note.setTextSize(13);
-        note.setTextColor(Color.GRAY);
-        note.setPadding(0, 24, 0, 0);
+        note.setText("Защита соединения включена: адреса без HTTPS и сертификаты с ошибками не принимаются.");
+        note.setTextSize(12);
+        note.setTextColor(Color.rgb(148, 163, 184));
+        note.setPadding(0, dp(18), 0, dp(8));
         root.addView(note);
-        setContentView(root);
+
+        setContentView(scroll);
 
         connect.setOnClickListener(v -> {
             try {
@@ -141,7 +173,8 @@ public class MainActivity extends Activity {
                     .hideSoftInputFromWindow(address.getWindowToken(), 0);
                 openSchool(value);
             } catch (Exception ex) {
-                Toast.makeText(this, "Проверьте адрес. Нужен полный HTTPS-адрес сервера.", Toast.LENGTH_LONG).show();
+                address.setError("Введите корректный HTTPS-адрес сервера");
+                Toast.makeText(this, "Проверьте адрес сервера: нужен полный HTTPS-адрес без дополнительных параметров.", Toast.LENGTH_LONG).show();
             }
         });
     }
