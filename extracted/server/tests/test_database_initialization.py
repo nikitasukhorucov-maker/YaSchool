@@ -41,6 +41,11 @@ class DatabaseInitializationTests(unittest.TestCase):
                     settings = connection.execute(
                         "SELECT start_time,lesson_minutes FROM timetable_settings WHERE id=1"
                     ).fetchone()
+                    indexes = {
+                        row[0] for row in connection.execute(
+                            "SELECT name FROM sqlite_master WHERE type='index'"
+                        ).fetchall()
+                    }
                     demo_users = connection.execute(
                         "SELECT COUNT(*) FROM users WHERE username IN "
                         "('admin1','teacher1','teacher2','teacher3','student1','parent1')"
@@ -54,6 +59,14 @@ class DatabaseInitializationTests(unittest.TestCase):
                  "homework", "parent_links", "timetable_settings"}.issubset(tables)
             )
             self.assertEqual(tuple(settings), ("08:00", 45))
+            self.assertTrue({
+                "idx_sessions_expiry", "idx_lessons_teacher_weekday",
+                "idx_lessons_class_weekday", "idx_grades_student_subject_date",
+                "idx_grades_student_date", "idx_attendance_student_date",
+                "idx_notifications_user_unread_date", "idx_homework_class_due",
+                "idx_announcements_active_date", "idx_messages_recipient_read_date",
+                "idx_audit_created_at",
+            }.issubset(indexes))
             self.assertEqual(demo_users, 0)
 
 
