@@ -7,7 +7,8 @@ class AttendanceEndpointSafetyTests(unittest.TestCase):
     def setUpClass(cls):
         with open(app.__file__, encoding="utf-8") as source:
             cls.source = source.read()
-        start = cls.source.index('if path=="/api/attendance":')
+        post = cls.source.index('    def do_POST(self):')
+        start = cls.source.index('if path=="/api/attendance":', post)
         end = cls.source.index('if path=="/api/term-grades":', start)
         cls.handler = cls.source[start:end]
 
