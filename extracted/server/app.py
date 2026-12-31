@@ -1672,9 +1672,18 @@ class Handler(BaseHTTPRequestHandler):
                     notified=0
                     if accepted:
                         now=datetime.now().isoformat(timespec="seconds")
-                        recipients=c.execute("SELECT id FROM users WHERE active=1 AND role IN ('student','teacher','parent')").fetchall()
-                        c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(x["id"],"Расписание обновлено","Администрация автоматически перераспределила уроки. Откройте раздел «Расписание», чтобы увидеть актуальную версию.",now) for x in recipients])
-                        notified=len(recipients)
+                        class_ids=sorted({int(z["class_id"]) for z in rows})
+                        teacher_ids=sorted({int(z["teacher_id"]) for z in rows})
+                        recipient_ids=set()
+                        if class_ids:
+                            marks=",".join("?" for _ in class_ids)
+                            recipient_ids.update(x["id"] for x in c.execute("SELECT id FROM users WHERE active=1 AND role='student' AND class_id IN ("+marks+")",class_ids).fetchall())
+                            recipient_ids.update(x["parent_id"] for x in c.execute("SELECT DISTINCT pl.parent_id FROM parent_links pl JOIN users st ON st.id=pl.student_id WHERE st.class_id IN ("+marks+")",class_ids).fetchall())
+                        if teacher_ids:
+                            marks=",".join("?" for _ in teacher_ids)
+                            recipient_ids.update(x["id"] for x in c.execute("SELECT id FROM users WHERE active=1 AND role='teacher' AND id IN ("+marks+")",teacher_ids).fetchall())
+                        c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(uid,"Расписание обновлено","В расписании вашего класса или ваших уроков произошли изменения. Откройте раздел «Расписание», чтобы увидеть актуальную версию.",now) for uid in sorted(recipient_ids)])
+                        notified=len(recipient_ids)
                     audit(c,u["id"],"timetable_auto_arranged",f"lessons={len(rows)}; swaps={accepted}")
                     c.commit();self.sendj(200,{"ok":True,"lessons":len(rows),"improvements":accepted,"notified":notified,"message":"Расписание оптимизировано: предметы, учителя и недельное количество уроков сохранены." if accepted else "Расписание уже сбалансировано: изменений не потребовалось."});return
                 if path=="/api/admin/lessons":
