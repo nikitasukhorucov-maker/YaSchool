@@ -1590,6 +1590,20 @@ class Handler(BaseHTTPRequestHandler):
                     rows=[dict(x) for x in c.execute("""SELECT l.id,l.class_id,l.subject_id,l.teacher_id,l.room_id,l.weekday,l.lesson_no,l.start_time,l.end_time,
                         cl.name class_name,s.name subject FROM lessons l JOIN classes cl ON cl.id=l.class_id JOIN subjects s ON s.id=l.subject_id""").fetchall()]
                     if not rows:self.sendj(400,{"error":"Сначала внесите недельную нагрузку классов и назначьте квалификацию учителям."});return
+                    # Refuse to optimize a timetable that already contains teacher or room collisions.
+                    teacher_slots={}
+                    room_slots={}
+                    for lesson in rows:
+                        slot=(lesson["weekday"],lesson["lesson_no"])
+                        teacher_key=(lesson["teacher_id"],)+slot
+                        if teacher_key in teacher_slots:
+                            self.sendj(400,{"error":"Конфликт расписания: учитель "+str(teacher_slots[teacher_key])+" и класс "+str(lesson["class_name"])+" назначены на одно время. Исправьте конфликт вручную перед оптимизацией."});return
+                        teacher_slots[teacher_key]=lesson["class_name"]
+                        if lesson["room_id"] is not None:
+                            room_key=(lesson["room_id"],)+slot
+                            if room_key in room_slots:
+                                self.sendj(400,{"error":"Конфликт кабинета: классы "+str(room_slots[room_key])+" и "+str(lesson["class_name"])+" используют один кабинет одновременно. Исправьте конфликт перед оптимизацией."});return
+                            room_slots[room_key]=lesson["class_name"]
                     weekly={1:25,2:25,3:25,4:25,5:35,6:35,7:35,8:35,9:40,10:40,11:40}
                     by_class=defaultdict(list)
                     for x in rows:by_class[x["class_id"]].append(x)
