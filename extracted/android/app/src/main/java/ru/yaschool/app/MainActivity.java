@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
         root.addView(subtitle);
 
         TextView info = new TextView(this);
-        info.setText("Подключение к школьному серверу\\nВведите HTTPS-адрес, который предоставила администрация школы.");
+        info.setText("Подключение к школьному серверу\nВведите HTTPS-адрес, который предоставила администрация школы.");
         info.setTextSize(16);
         info.setTextColor(Color.rgb(203, 213, 225));
         info.setPadding(0, dp(12), 0, dp(18));
