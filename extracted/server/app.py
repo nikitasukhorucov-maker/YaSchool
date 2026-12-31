@@ -648,6 +648,21 @@ def init_db():
             else:
                 c.execute("INSERT INTO users(username,full_name,role,password_hash,active) VALUES(?,?, 'teacher', ?, 1)",
                           (teacher_username, teacher_name, hash_pw(teacher_password)))
+        student_username = os.environ.get("YASCHOOL_STUDENT_USERNAME", "").strip()
+        student_password = os.environ.get("YASCHOOL_STUDENT_PASSWORD", "")
+        student_name = os.environ.get("YASCHOOL_STUDENT_FULL_NAME", "").strip()
+        student_class = os.environ.get("YASCHOOL_STUDENT_CLASS", "").strip().upper()
+        if student_username and student_password and student_name and student_class:
+            class_row = c.execute("SELECT id FROM classes WHERE name=?", (student_class,)).fetchone()
+            if class_row and class_grade(student_class) in range(5, 12):
+                existing = c.execute("SELECT id FROM users WHERE username=?", (student_username,)).fetchone()
+                if existing:
+                    c.execute("UPDATE users SET full_name=?, role='student', class_id=?, password_hash=?, active=1 WHERE username=?",
+                              (student_name, class_row["id"], hash_pw(student_password), student_username))
+                    c.execute("DELETE FROM auth_sessions WHERE user_id=?", (existing["id"],))
+                else:
+                    c.execute("INSERT INTO users(username,full_name,role,class_id,password_hash,active) VALUES(?,?,'student',?,?,1)",
+                              (student_username, student_name, class_row["id"], hash_pw(student_password)))
         c.commit()
 
 def user_from_token(handler):
