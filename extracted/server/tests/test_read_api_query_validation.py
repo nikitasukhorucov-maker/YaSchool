@@ -23,7 +23,7 @@ class ReadApiQueryValidationTests(unittest.TestCase):
         self.assertIn('Некорректный идентификатор теста', block)
 
     def test_analytics_rejects_non_numeric_class_id(self):
-        block = self.block('elif path=="/api/analytics":', 'elif path=="/api/')
+        block = self.block('elif path=="/api/analytics":', 'elif path=="/api/profile":')
         self.assertIn('Некорректный идентификатор класса', block)
 
 
