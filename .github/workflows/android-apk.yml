@@ -7,6 +7,7 @@ on:
     paths:
       - 'YaSchool_Android_APK_BUILD_PACKAGE.zip'
       - 'extracted/android/**'
+      - 'extracted/server/**'
       - '.github/workflows/android-apk.yml'
     tags:
       - 'v*'
