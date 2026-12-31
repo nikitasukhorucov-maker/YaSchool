@@ -1668,11 +1668,16 @@ class Handler(BaseHTTPRequestHandler):
                                 if len(arr)>daily_max: total+=(len(arr)-daily_max)**2*140
                                 load=sum(difficulty(q["subject"]) for q in arr)
                                 total+=len(arr)*len(arr)*1.6+load*load*0.035
+                                # Prefer compact school days without gaps between lessons.
+                                if arr:
+                                    occupied_numbers={q["lesson_no"] for q in arr}
+                                    total+=max(0,max(occupied_numbers)-min(occupied_numbers)+1-len(occupied_numbers))*14
                                 seen=defaultdict(int)
                                 for pos,z in enumerate(arr):
                                     d=difficulty(z["subject"]);seen[z["subject"]]+=1
                                     total+=max(0,z["lesson_no"]-3)*d*0.16
-                                    if seen[z["subject"]]>1:total+=2.5
+                                    # Repeated lessons of the same subject should be spread out.
+                                    if seen[z["subject"]]>1:total+=9.0
                                     if pos and d>=4 and difficulty(arr[pos-1]["subject"])>=4:total+=2.2
                             if min(daycounts[2],daycounts[3])>min(daycounts):total+=(min(daycounts[2],daycounts[3])-min(daycounts))*2
                         for tid,items in tch.items():
