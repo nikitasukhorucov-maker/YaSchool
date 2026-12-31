@@ -46,7 +46,7 @@ class SchedulePermissionTests(unittest.TestCase):
 
     def test_successful_redistribution_notifies_school_users(self):
         self.assertIn('recipient_ids=set()', self.source)
-        self.assertIn('JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1', self.source)
+        self.assertIn("JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1 AND pa.role='parent' AND st.active=1 AND st.role='student'", self.source)
         self.assertIn('role=\'teacher\' AND id IN (', self.source)
         self.assertIn('"Расписание обновлено"', self.source)
         self.assertIn('"notified":notified', self.source)
