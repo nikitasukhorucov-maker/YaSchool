@@ -1,6 +1,13 @@
 package ru.yaschool.app;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.webkit.JavascriptInterface;
+import android.os.Build;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -40,11 +47,16 @@ public class MainActivity extends Activity {
     private WebView webView;
     private TextView connectionStatus;
     private LinearLayout root;
+    private static final String CHANNEL_ID = "yaschool_grades";
+    private static final String OFFLINE_ARCHIVE = "yaschool_offline.mht";
+    private boolean loadingOfflineArchive = false;
     private String serverHost;
     private int serverPort = -1;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        createNotificationChannel();
+        requestNotificationPermission();
         String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URL, "");
         if (saved.isEmpty()) showSetup(DEFAULT_SERVER_URL);
         else openSchool(saved);
@@ -180,6 +192,45 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Оценки и школьные события", NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setDescription("Уведомления о новых и изменённых оценках");
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7101);
+        }
+    }
+
+    private void showGradeNotification(String title, String body) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+        android.app.PendingIntent pending = android.app.PendingIntent.getActivity(this, 0,
+            new Intent(this, MainActivity.class), android.app.PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        builder.setSmallIcon(R.drawable.ic_yaschool).setContentTitle(title).setContentText(body)
+            .setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true).setContentIntent(pending);
+        NotificationManager manager = (NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null) manager.notify((int)(System.currentTimeMillis() & 0x7fffffff), builder.build());
+    }
+
+    private final class GradeNotificationBridge {
+        @JavascriptInterface public void notifyGrade(String title, String body) {
+            runOnUiThread(() -> showGradeNotification(
+                title == null ? "Новое уведомление YaSchool" : title.substring(0, Math.min(100, title.length())),
+                body == null ? "Проверь школьный дневник." : body.substring(0, Math.min(240, body.length()))));
+        }
+    }
+
+    private void installGradeNotificationPolling(WebView view) {
+        String script = "(function(){if(window.__yaGradePoll)return;window.__yaGradePoll=true;var run=async function(){try{var token=localStorage.getItem('yaschool-auth-token');if(!token)return;var r=await fetch('/api/notifications',{headers:{'Authorization':'Bearer '+token}});if(!r.ok)return;var d=await r.json();var rows=d.rows||[];var key='yaschool-native-notice';var last=Number(localStorage.getItem(key)||0);var fresh=rows.filter(function(n){return Number(n.id)>last&&/оценк/i.test(n.title||'')}).sort(function(a,b){return Number(a.id)-Number(b.id)});fresh.forEach(function(n){if(window.YaSchoolNative)YaSchoolNative.notifyGrade(n.title,n.body)});if(rows.length){var max=Math.max.apply(null,rows.map(function(n){return Number(n.id)||0}));if(max>last)localStorage.setItem(key,String(max));}}catch(e){}};run();setInterval(run,45000);})();";
+        view.evaluateJavascript(script, null);
+    }
+
     private void openSchool(String url) {
         try {
             String normalized = normalizeAndValidate(url);
@@ -244,6 +295,7 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         WebView.setWebContentsDebuggingEnabled(false);
         webView.setWebChromeClient(new WebChromeClient());
+        webView.addJavascriptInterface(new GradeNotificationBridge(), "YaSchoolNative");
         webView.setWebViewClient(new WebViewClient() {
             private boolean routeUrl(Uri target) {
                 String scheme = target.getScheme();
@@ -289,12 +341,27 @@ public class MainActivity extends Activity {
 
             @Override public void onPageFinished(WebView view, String pageUrl) {
                 if (connectionStatus != null) connectionStatus.setVisibility(android.view.View.GONE);
+                if (pageUrl != null && pageUrl.startsWith("https://") && !loadingOfflineArchive) {
+                    view.saveWebArchive(new java.io.File(getFilesDir(), OFFLINE_ARCHIVE).getAbsolutePath(), false, path -> {});
+                    installGradeNotificationPolling(view);
+                }
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
-                if (request.isForMainFrame() && connectionStatus != null) {
-                    connectionStatus.setText("Не удалось загрузить YaSchool. Проверь интернет или сервер и нажми «Обновить».");
-                    connectionStatus.setVisibility(android.view.View.VISIBLE);
+                if (request.isForMainFrame()) {
+                    java.io.File archive = new java.io.File(getFilesDir(), OFFLINE_ARCHIVE);
+                    if (archive.exists() && !loadingOfflineArchive) {
+                        loadingOfflineArchive = true;
+                        if (connectionStatus != null) {
+                            connectionStatus.setText("Нет интернета. Открываем последнюю сохранённую версию; новые данные пока недоступны.");
+                            connectionStatus.setVisibility(android.view.View.VISIBLE);
+                        }
+                        view.getSettings().setAllowFileAccess(true);
+                        view.loadUrl("file://" + archive.getAbsolutePath());
+                    } else if (connectionStatus != null) {
+                        connectionStatus.setText("Не удалось загрузить YaSchool. Проверь интернет и нажми «Обновить».");
+                        connectionStatus.setVisibility(android.view.View.VISIBLE);
+                    }
                 }
             }
 
