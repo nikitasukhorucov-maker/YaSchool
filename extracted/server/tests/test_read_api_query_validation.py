@@ -9,7 +9,8 @@ class ReadApiQueryValidationTests(unittest.TestCase):
             cls.source = source.read()
 
     def block(self, start, end):
-        a = self.source.index(start)
+        get = self.source.index('    def do_GET(self):')
+        a = self.source.index(start, get)
         b = self.source.index(end, a)
         return self.source[a:b]
 
