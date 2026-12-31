@@ -651,7 +651,7 @@ def init_db():
         student_username = os.environ.get("YASCHOOL_STUDENT_USERNAME", "").strip()
         student_password = os.environ.get("YASCHOOL_STUDENT_PASSWORD", "")
         student_name = os.environ.get("YASCHOOL_STUDENT_FULL_NAME", "").strip()
-        student_class = os.environ.get("YASCHOOL_STUDENT_CLASS", "").strip().upper()
+        student_class = os.environ.get("YASCHOOL_STUDENT_CLASS", "11В").strip().upper()
         if student_username and student_password and student_name and student_class:
             class_row = c.execute("SELECT id FROM classes WHERE name=?", (student_class,)).fetchone()
             if class_row and class_grade(student_class) in range(5, 12):
