@@ -1,0 +1,30 @@
+import unittest
+from pathlib import Path
+
+
+class SchedulePermissionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = Path(__file__).resolve().parents[1].joinpath("app.py").read_text(
+            encoding="utf-8"
+        )
+
+    def test_auto_distribution_is_server_side_admin_only(self):
+        self.assertIn('if path=="/api/admin/timetable/auto-arrange":', self.source)
+        self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Автораспределение доступно только администрации"});return', self.source)
+
+    def test_bell_settings_are_admin_only(self):
+        self.assertIn('if path=="/api/admin/timetable-settings":', self.source)
+        self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Настройки звонков доступны только администрации"});return', self.source)
+
+    def test_manual_schedule_changes_are_admin_only(self):
+        self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return', self.source)
+
+    def test_successful_redistribution_notifies_school_users(self):
+        self.assertIn('recipients=c.execute("SELECT id FROM users WHERE active=1 AND role IN (\'student\',\'teacher\',\'parent\')").fetchall()', self.source)
+        self.assertIn('"Расписание обновлено"', self.source)
+        self.assertIn('"notified":notified', self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()
