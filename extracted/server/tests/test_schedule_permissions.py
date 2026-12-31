@@ -13,6 +13,12 @@ class SchedulePermissionTests(unittest.TestCase):
         self.assertIn('if path=="/api/admin/timetable/auto-arrange":', self.source)
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Автораспределение доступно только администрации"});return', self.source)
 
+    def test_auto_arrange_scoring_prefers_compact_days_and_spread_subjects(self):
+        self.assertIn('Prefer compact school days without gaps between lessons.', self.source)
+        self.assertIn('total+=max(0,max(occupied_numbers)-min(occupied_numbers)+1-len(occupied_numbers))*14', self.source)
+        self.assertIn('Repetitive lessons of the same subject should be spread out.', self.source)
+        self.assertIn('if seen[z["subject"]]>1:total+=9.0', self.source)
+
     def test_auto_distribution_validates_active_teachers_and_subject_qualifications(self):
         self.assertIn('SELECT 1 FROM users WHERE id=? AND role=\'teacher\' AND active=1', self.source)
         self.assertIn('SELECT 1 FROM teacher_subjects WHERE teacher_id=? AND subject_id=?', self.source)
