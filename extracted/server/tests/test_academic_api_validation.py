@@ -9,7 +9,8 @@ class AcademicApiValidationTests(unittest.TestCase):
             cls.source = source.read()
 
     def block(self, start, end):
-        a = self.source.index(start)
+        post = self.source.index('    def do_POST(self):')
+        a = self.source.index(start, post)
         b = self.source.index(end, a)
         return self.source[a:b]
 
