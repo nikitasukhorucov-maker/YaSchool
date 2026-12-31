@@ -1072,7 +1072,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.sendj(403,{"error":"Экспорт доступен учителям и администрации"}); return
                 grade_scope=" WHERE g.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
                 att_scope=" WHERE a.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
-                final_scope=" WHERE tg.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role']=="teacher" else ""
+                final_scope=" WHERE tg.student_id IN (SELECT DISTINCT st.id FROM users st JOIN lessons l ON l.class_id=st.class_id WHERE st.role='student' AND l.teacher_id=?)" if u["role"]=="teacher" else ""
                 args=(u["id"],) if u["role"]=="teacher" else ()
                 grade_rows=c.execute("SELECT st.full_name student,s.name subject,ROUND(AVG(g.grade),2) average,COUNT(*) count FROM grades g JOIN users st ON st.id=g.student_id JOIN subjects s ON s.id=g.subject_id"+grade_scope+" GROUP BY st.id,s.id ORDER BY st.full_name,s.name",args).fetchall()
                 att_rows=c.execute("SELECT st.full_name student,a.status,COUNT(*) count FROM attendance a JOIN users st ON st.id=a.student_id"+att_scope+" GROUP BY st.id,a.status ORDER BY st.full_name,a.status",args).fetchall()
