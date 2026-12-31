@@ -552,6 +552,21 @@ def init_db():
           created_at TEXT NOT NULL
         );
         """)
+        # Индексы для основных экранов: дневник, расписание, уведомления и домашние задания.
+        # CREATE INDEX IF NOT EXISTS безопасен для уже существующих баз данных.
+        c.executescript("""
+        CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON auth_sessions(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_lessons_teacher_weekday ON lessons(teacher_id,weekday,lesson_no);
+        CREATE INDEX IF NOT EXISTS idx_lessons_class_weekday ON lessons(class_id,weekday,lesson_no);
+        CREATE INDEX IF NOT EXISTS idx_grades_student_subject_date ON grades(student_id,subject_id,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_grades_student_date ON grades(student_id,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_attendance_student_date ON attendance(student_id,attendance_date DESC);
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_unread_date ON notifications(user_id,is_read,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_homework_class_due ON homework(class_id,due_date);
+        CREATE INDEX IF NOT EXISTS idx_announcements_active_date ON announcements(active,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_messages_recipient_read_date ON direct_messages(recipient_id,is_read,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_log(created_at DESC);
+        """)
         c.execute("INSERT OR IGNORE INTO timetable_settings(id,start_time,lesson_minutes,short_break_minutes,long_break_after,long_break_minutes) VALUES(1,'08:00',45,10,3,20)")
         # Подготовить параллели 1–11 классов с отдельными буквами.
         for grade in range(1, 12):
