@@ -1635,6 +1635,7 @@ class Handler(BaseHTTPRequestHandler):
                             for vals in days.values():
                                 if vals:total+=max(0,max(vals)-min(vals)+1-len(set(vals)))*0.22
                         return total
+                    original_slots={z["id"]:(z["weekday"],z["lesson_no"]) for z in rows}
                     rng=random.Random(42);best=score(rows);accepted=0;groups=list(by_class.values())
                     for _ in range(min(3500,max(500,len(rows)*18))):
                         group=groups[rng.randrange(len(groups))]
@@ -1656,9 +1657,10 @@ class Handler(BaseHTTPRequestHandler):
                         daycounts=[sum(1 for z in items if z["weekday"]==day) for day in range(5)]
                         if any(count<daily_min or count>daily_max for count in daycounts):
                             self.sendj(400,{"error":f'Класс {items[0]["class_name"]}: не удалось распределить нагрузку в пределах {daily_min}–{daily_max} уроков на каждый день. Проверьте назначение учителей и недельную нагрузку.'});return
-                    if accepted:
+                    changed_rows=[z for z in rows if original_slots[z["id"]]!=(z["weekday"],z["lesson_no"])]
+                    if changed_rows:
                         updates=[]
-                        for z in rows:
+                        for z in changed_rows:
                             grade=class_grade(z["class_name"]);mins=cfg["lesson_minutes"]
                             if grade==1:mins=35 if date.today().month in (9,10,11,12) else 40
                             start_min=int(cfg["start_time"][:2])*60+int(cfg["start_time"][3:])
@@ -1670,10 +1672,10 @@ class Handler(BaseHTTPRequestHandler):
                             updates.append((z["weekday"],z["lesson_no"],f"{start_min//60:02d}:{start_min%60:02d}",f"{end_min//60:02d}:{end_min%60:02d}",z["id"]))
                         c.executemany("UPDATE lessons SET weekday=?,lesson_no=?,start_time=?,end_time=? WHERE id=?",updates)
                     notified=0
-                    if accepted:
+                    if changed_rows:
                         now=datetime.now().isoformat(timespec="seconds")
-                        class_ids=sorted({int(z["class_id"]) for z in rows})
-                        teacher_ids=sorted({int(z["teacher_id"]) for z in rows})
+                        class_ids=sorted({int(z["class_id"]) for z in changed_rows})
+                        teacher_ids=sorted({int(z["teacher_id"]) for z in changed_rows})
                         recipient_ids=set()
                         if class_ids:
                             marks=",".join("?" for _ in class_ids)
@@ -1685,7 +1687,7 @@ class Handler(BaseHTTPRequestHandler):
                         c.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",[(uid,"Расписание обновлено","В расписании вашего класса или ваших уроков произошли изменения. Откройте раздел «Расписание», чтобы увидеть актуальную версию.",now) for uid in sorted(recipient_ids)])
                         notified=len(recipient_ids)
                     audit(c,u["id"],"timetable_auto_arranged",f"lessons={len(rows)}; swaps={accepted}")
-                    c.commit();self.sendj(200,{"ok":True,"lessons":len(rows),"improvements":accepted,"notified":notified,"message":"Расписание оптимизировано: предметы, учителя и недельное количество уроков сохранены." if accepted else "Расписание уже сбалансировано: изменений не потребовалось."});return
+                    c.commit();self.sendj(200,{"ok":True,"lessons":len(changed_rows),"improvements":accepted,"notified":notified,"message":"Расписание оптимизировано: предметы, учителя и недельное количество уроков сохранены." if changed_rows else "Расписание уже сбалансировано: изменений не потребовалось."});return
                 if path=="/api/admin/lessons":
                     if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return
                     action=str(data.get("action","create"))
