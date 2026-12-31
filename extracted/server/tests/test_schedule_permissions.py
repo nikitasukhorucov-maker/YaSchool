@@ -20,6 +20,12 @@ class SchedulePermissionTests(unittest.TestCase):
     def test_manual_schedule_changes_are_admin_only(self):
         self.assertIn('if u["role"]!="admin":self.sendj(403,{"error":"Изменять расписание может только администрация"});return', self.source)
 
+    def test_notifications_are_limited_to_lessons_that_actually_moved(self):
+        self.assertIn('original_slots={z["id"]:(z["weekday"],z["lesson_no"]) for z in rows}', self.source)
+        self.assertIn('changed_rows=[z for z in rows if original_slots[z["id"]]!=(z["weekday"],z["lesson_no"])]', self.source)
+        self.assertIn('class_ids=sorted({int(z["class_id"]) for z in changed_rows})', self.source)
+        self.assertIn('teacher_ids=sorted({int(z["teacher_id"]) for z in changed_rows})', self.source)
+
     def test_successful_redistribution_notifies_school_users(self):
         self.assertIn('recipient_ids=set()', self.source)
         self.assertIn('JOIN users pa ON pa.id=pl.parent_id WHERE pa.active=1', self.source)
